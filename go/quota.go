@@ -273,7 +273,12 @@ func summaryWindows(summary resourceSummary, reset string) []quotaWindow {
 			Left:  math.Max(0, planTotal-planUsed) + math.Max(0, extraTotal-extraUsed),
 			Reset: reset,
 		}
-		out = append(out, plan, extra, total)
+		// The account's whole leads: it is the pool that decides whether the
+		// credential can still be used, and the host gives the reading's first
+		// window a line of its own while the rest are paired two to a line. So
+		// the card reads Total credits across the top, Credits and Extra credits
+		// beneath it, the breakdown after the figure that sums it.
+		out = append(out, total, plan, extra)
 	case planTotal+extraTotal > 0:
 		left := math.Max(0, planTotal-planUsed) + math.Max(0, extraTotal-extraUsed)
 		out = append(out, quotaWindow{Key: "credits", Name: "Credits", Total: planTotal + extraTotal, Left: left, Reset: reset})

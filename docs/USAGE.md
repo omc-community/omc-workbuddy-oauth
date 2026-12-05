@@ -351,9 +351,14 @@ The response is normalized into a subscription and one group of buckets:
 - `Paid plan`, `Free plan`, or `Enterprise` for a team account. WorkBuddy's summary
   says whether the account is paid, not which plan it bought, so a paid account is
   named as one rather than given a name the vendor never said.
+- When both exist the buckets come in the order `Total credits`, `Credits`,
+  `Extra credits`: the account's whole is the pool that decides whether the
+  credential is out, and the host gives a reading's first bucket a line of its own
+  and pairs the rest, so the total stands across the top with the plan's credits
+  and the extra credits beneath it.
 - `Credits` is the plan's own credits; `Extra credits` is every other kind
-  (benefits, top-ups, activity). When both exist, `Total credits` is the account's
-  whole, and it carries the plan's reset time. A summary that names no credit groups
+  (benefits, top-ups, activity). `Total credits` is the account's whole, and it
+  carries the plan's reset time. A summary that names no credit groups
   is split by package: the subscription's package, or the free plan's daily slice,
   against everything else.
 - `Prepaid credits` appears when a package has credits left but no total: it is a

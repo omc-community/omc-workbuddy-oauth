@@ -30,17 +30,19 @@ func TestSummaryWindowsSplitPlanAndExtraCredits(t *testing.T) {
 	if len(windows) != 3 {
 		t.Fatalf("windows = %+v", windows)
 	}
-	if windows[0].Name != "Credits" || windows[0].Total != 500 || windows[0].Left != 375 {
-		t.Fatalf("plan window = %+v", windows[0])
+	// The account's whole leads, so the host draws it across the top of the card
+	// and pairs the two parts beneath it.
+	if windows[0].Name != "Total credits" || windows[0].Total != 540.5 || windows[0].Left != 415 {
+		t.Fatalf("total window = %+v", windows[0])
 	}
-	if windows[1].Name != "Extra credits" || windows[1].Total != 40.5 || windows[1].Left != 40 {
-		t.Fatalf("extra window = %+v", windows[1])
+	if windows[0].Reset != "2026-10-31T16:00:00Z" {
+		t.Fatalf("reset = %q", windows[0].Reset)
 	}
-	if windows[2].Name != "Total credits" || windows[2].Left != 415 {
-		t.Fatalf("total window = %+v", windows[2])
+	if windows[1].Name != "Credits" || windows[1].Total != 500 || windows[1].Left != 375 {
+		t.Fatalf("plan window = %+v", windows[1])
 	}
-	if windows[2].Reset != "2026-10-31T16:00:00Z" {
-		t.Fatalf("reset = %q", windows[2].Reset)
+	if windows[2].Name != "Extra credits" || windows[2].Total != 40.5 || windows[2].Left != 40 {
+		t.Fatalf("extra window = %+v", windows[2])
 	}
 }
 
@@ -101,21 +103,29 @@ func TestQuotaFetchNormalizesAndNamesThePlan(t *testing.T) {
 	if len(out.Groups) != 1 || out.Groups[0].DisplayName != "WorkBuddy" || len(out.Groups[0].Buckets) != 3 {
 		t.Fatalf("groups = %+v", out.Groups)
 	}
-	plan := out.Groups[0].Buckets[0]
+	total := out.Groups[0].Buckets[0]
+	plan := out.Groups[0].Buckets[1]
+	extra := out.Groups[0].Buckets[2]
+	if total.Window != "Total credits" || total.RemainingFraction != float64(415)/540.5 {
+		t.Fatalf("total bucket = %+v", total)
+	}
 	if plan.Window != "Credits" || plan.RemainingFraction != 0.75 || plan.Description != "375 / 500 credits left" {
 		t.Fatalf("plan bucket = %+v", plan)
+	}
+	if extra.Window != "Extra credits" {
+		t.Fatalf("extra bucket = %+v", extra)
 	}
 	want := cycleEnd.UTC().Format(time.RFC3339)
 	if plan.ResetTime != want {
 		t.Fatalf("plan reset = %q, want %q", plan.ResetTime, want)
 	}
-	if out.Groups[0].Buckets[1].ResetTime != "" {
-		t.Fatalf("extra credits reset = %q, want none", out.Groups[0].Buckets[1].ResetTime)
+	if extra.ResetTime != "" {
+		t.Fatalf("extra credits reset = %q, want none", extra.ResetTime)
 	}
-	if out.Groups[0].Buckets[2].ResetTime != want {
-		t.Fatalf("total reset = %q, want %q", out.Groups[0].Buckets[2].ResetTime, want)
+	if total.ResetTime != want {
+		t.Fatalf("total reset = %q, want %q", total.ResetTime, want)
 	}
-	if len(out.Summary) != 3 || out.Summary[2].Key != "total_credits" || out.Summary[2].Value != 415 {
+	if len(out.Summary) != 3 || out.Summary[0].Key != "total_credits" || out.Summary[0].Value != 415 {
 		t.Fatalf("summary = %+v", out.Summary)
 	}
 }
@@ -169,11 +179,11 @@ func TestQuotaFetchReadsAFreeAccountsResetFromTheSlice(t *testing.T) {
 		t.Fatalf("buckets = %+v", buckets)
 	}
 	want := cycleEnd.UTC().Format(time.RFC3339)
-	if buckets[0].ResetTime != want || buckets[2].ResetTime != want {
-		t.Fatalf("resets = %q / %q, want %q", buckets[0].ResetTime, buckets[2].ResetTime, want)
+	if buckets[0].Window != "Total credits" || buckets[0].ResetTime != want || buckets[1].ResetTime != want {
+		t.Fatalf("resets = %q / %q, want %q", buckets[0].ResetTime, buckets[1].ResetTime, want)
 	}
-	if buckets[1].ResetTime != "" {
-		t.Fatalf("extra credits reset = %q, want none", buckets[1].ResetTime)
+	if buckets[2].ResetTime != "" {
+		t.Fatalf("extra credits reset = %q, want none", buckets[2].ResetTime)
 	}
 }
 
@@ -237,8 +247,8 @@ func TestQuotaFetchFallsBackToTheVersionedPackageMeter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := out.Groups[0].Buckets[0].ResetTime, cycleEnd.UTC().Format(time.RFC3339); got != want {
-		t.Fatalf("reset = %q, want %q", got, want)
+	if got, want := out.Groups[0].Buckets[0].ResetTime, cycleEnd.UTC().Format(time.RFC3339); got != want || out.Groups[0].Buckets[0].Window != "Total credits" {
+		t.Fatalf("total bucket = %+v, reset = %q, want %q", out.Groups[0].Buckets[0], got, want)
 	}
 	if len(asked) != 3 || !strings.HasSuffix(asked[1], packagesPath) || !strings.HasSuffix(asked[2], "/v2"+packagesPath) {
 		t.Fatalf("asked %v", asked)
@@ -278,7 +288,7 @@ func TestQuotaFetchKeepsTheReadingWhenThePackageMeterFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(out.Groups[0].Buckets) != 3 || out.Groups[0].Buckets[2].Description != "0 / 380 credits left" {
+	if len(out.Groups[0].Buckets) != 3 || out.Groups[0].Buckets[0].Description != "0 / 380 credits left" {
 		t.Fatalf("buckets = %+v", out.Groups[0].Buckets)
 	}
 	for _, bucket := range out.Groups[0].Buckets {
