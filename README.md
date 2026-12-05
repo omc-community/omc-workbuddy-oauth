@@ -91,6 +91,9 @@ not available: the plugin runs inside CPA on a server and reads no client files.
 - OpenAI chat completions in and out, streaming and non-streaming, including tool
   calls, reasoning content, image inputs and usage. WorkBuddy streams every chat, so
   a non-streaming request is answered from the stream read out.
+- Upstream-reported per-request credits in CPA usage events on hosts that support
+  [executor measurements](docs/USAGE.md#execution-details), for both streaming
+  and non-streaming requests.
 - Request shaping the endpoint expects: `max_tokens` instead of
   `max_completion_tokens`, `system` instead of `developer`, WorkBuddy's default
   system message, `reasoning` instead of `reasoning_content`, and the model's own

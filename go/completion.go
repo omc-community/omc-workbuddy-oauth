@@ -101,6 +101,7 @@ type completionBuilder struct {
 	order     []int
 	finish    string
 	usage     json.RawMessage
+	credits   *float64
 	answered  bool
 }
 
@@ -202,6 +203,9 @@ func (b *completionBuilder) feed(data []byte) error {
 	}
 	if len(chunk.Usage) > 0 && string(chunk.Usage) != "null" {
 		b.usage = append(json.RawMessage(nil), chunk.Usage...)
+		if credits := readWorkBuddyCredits(chunk.Usage); credits != nil {
+			b.credits = credits
+		}
 	}
 	for _, choice := range chunk.Choices {
 		if choice.Index != 0 {
@@ -374,13 +378,14 @@ func (e *streamRefusal) Error() string { return e.Err.Error() }
 func (e *streamRefusal) Unwrap() error { return e.Err }
 
 // aggregateStream reads a whole chat stream and answers with one completion.
-func aggregateStream(body []byte, model string) ([]byte, error) {
+func aggregateStream(body []byte, model string) ([]byte, *float64, error) {
 	var buf sseBuffer
 	builder := newCompletionBuilder(model)
 	for _, frame := range append(buf.push(body), buf.flush()...) {
 		if err := builder.feed(frame.Data); err != nil {
-			return nil, &streamRefusal{Data: frame.Data, Err: err}
+			return nil, nil, &streamRefusal{Data: frame.Data, Err: err}
 		}
 	}
-	return builder.completion()
+	payload, err := builder.completion()
+	return payload, builder.credits, err
 }

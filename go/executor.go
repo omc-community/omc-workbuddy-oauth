@@ -103,41 +103,49 @@ func prepareRequest(req pluginapi.ExecutorRequest, sender httpSender) (requestPl
 	}, nil
 }
 
+type executorResponse struct {
+	pluginapi.ExecutorResponse
+	UsageMeasurements []usageMeasurement `json:"usage_measurements,omitempty"`
+}
+
 // execute answers one non-streaming chat completion. WorkBuddy always streams, so
 // the buffered body is read as SSE either way.
-func execute(req pluginapi.ExecutorRequest, sender httpSender) (pluginapi.ExecutorResponse, error) {
+func execute(req pluginapi.ExecutorRequest, sender httpSender) (executorResponse, error) {
 	plan, err := prepareRequest(req, sender)
 	if err != nil {
-		return pluginapi.ExecutorResponse{}, err
+		return executorResponse{}, err
 	}
 	release := acquire(req.AuthID)
 	defer release()
 	resp, err := sender.Do(plan.HTTP)
 	if err != nil {
-		return pluginapi.ExecutorResponse{}, transportFailure(err)
+		return executorResponse{}, transportFailure(err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return pluginapi.ExecutorResponse{}, classifyUpstream(plan.Credential, resp.StatusCode, resp.Headers, resp.Body)
+		return executorResponse{}, classifyUpstream(plan.Credential, resp.StatusCode, resp.Headers, resp.Body)
 	}
 	if !bytes.Contains(resp.Body, []byte("data:")) {
 		// A 200 that is not an event stream is WorkBuddy refusing in JSON.
-		return pluginapi.ExecutorResponse{}, classifyUpstream(plan.Credential, http.StatusBadGateway, resp.Headers, resp.Body)
+		return executorResponse{}, classifyUpstream(plan.Credential, http.StatusBadGateway, resp.Headers, resp.Body)
 	}
-	payload, err := aggregateStream(resp.Body, plan.Model.Key)
+	payload, credits, err := aggregateStream(resp.Body, plan.Model.Key)
 	if err != nil {
 		var refusal *streamRefusal
 		if errors.As(err, &refusal) {
-			return pluginapi.ExecutorResponse{}, classifyUpstream(plan.Credential, 0, nil, refusal.Data)
+			return executorResponse{}, classifyUpstream(plan.Credential, 0, nil, refusal.Data)
 		}
-		return pluginapi.ExecutorResponse{}, pluginabi.NewError("upstream_error", err.Error(), 502)
+		return executorResponse{}, pluginabi.NewError("upstream_error", err.Error(), 502)
 	}
-	return pluginapi.ExecutorResponse{
-		Payload: payload,
-		Headers: http.Header{"Content-Type": {"application/json"}},
-		Metadata: map[string]any{
-			"upstream_host":  plan.Credential.Site,
-			"upstream_model": plan.Model.Key,
+	return executorResponse{
+		ExecutorResponse: pluginapi.ExecutorResponse{
+			Payload: payload,
+			Headers: http.Header{"Content-Type": {"application/json"}},
+			Metadata: map[string]any{
+				"upstream_host":  plan.Credential.Site,
+				"upstream_model": plan.Model.Key,
+			},
 		},
+		UsageMeasurements: creditMeasurements(credits),
 	}, nil
 }
 
@@ -168,8 +176,12 @@ func closeHostStream(id string) {
 	_ = hostRPC("host.http.stream_close", map[string]any{"stream_id": id}, nil)
 }
 
-func emitStreamChunk(id string, payload []byte) error {
-	return hostRPC("host.stream.emit", map[string]any{"stream_id": id, "payload": payload}, nil)
+func emitStreamChunk(id string, payload []byte, measurements []usageMeasurement) error {
+	return hostRPC("host.stream.emit", struct {
+		StreamID          string             `json:"stream_id"`
+		Payload           []byte             `json:"payload"`
+		UsageMeasurements []usageMeasurement `json:"usage_measurements,omitempty"`
+	}{id, payload, measurements}, nil)
 }
 
 func closeStream(id, message string) {
@@ -295,7 +307,9 @@ func (p *streamPump) deliver(frames []sseFrame) bool {
 		if isDone(frame.Data) || len(bytes.TrimSpace(frame.Data)) == 0 {
 			continue
 		}
-		if emitStreamFrame(p.target, framedEvent(frame)) != nil {
+		// Report with the original event, before CPA translates the stream or
+		// publishes its usage record. The client-facing payload stays unchanged.
+		if emitStreamFrame(p.target, framedEvent(frame), creditMeasurements(streamWorkBuddyCredits(frame.Data))) != nil {
 			closeStream(p.target, "client stream closed")
 			return false
 		}

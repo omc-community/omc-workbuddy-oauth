@@ -304,6 +304,15 @@ aggregation receive it. A non-streaming client request is answered from that
 stream: content, reasoning, tool calls and usage are assembled into one
 `chat.completion`.
 
+If WorkBuddy reports a numeric `usage.credit`, the plugin reports it as a
+`credits` measurement for that execution. CPA builds with the [executor
+measurement contract](https://github.com/router-for-me/CLIProxyAPI/issues/8827)
+include it in the existing usage event's `measurements` array. With the default
+plugin ID, the entry is `{"name":"omc-workbuddy-oauth:credits","value":0.01,"unit":"credits"}`.
+An explicit zero is reported; a missing or invalid amount is omitted. The
+original response and normal token accounting are unchanged. Older CPA builds
+still serve inference but do not export this measurement.
+
 The request body is shaped for the endpoint:
 
 - `max_completion_tokens` becomes `max_tokens`, and `developer` becomes `system`.

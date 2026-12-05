@@ -81,6 +81,8 @@ OAuth 发起和轮询使用 CPA 原生受认证管理 API。公共插件资源�
   兜底列表。
 - OpenAI 对话补全进出，支持流式与非流式，包括 tool calls、reasoning、图片输入和 usage。
   WorkBuddy 只接受流式对话，因此非流式请求由插件把流读成一条完整回答。
+- 支持[执行器计量](docs/USAGE.md#execution-details)的 CPA 会在现有用量事件中收到
+  WorkBuddy 上游回报的单次消耗积分，流式和非流式请求均支持。
 - 端点要求的请求形态：`max_tokens` 代替 `max_completion_tokens`，`system` 代替
   `developer`，补上 WorkBuddy 默认 system 消息，`reasoning` 代替 `reasoning_content`，
   客户端未指定推理档位时补上该模型的默认档位。

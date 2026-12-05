@@ -392,7 +392,7 @@ func TestExecuteAggregatesTheStream(t *testing.T) {
 				Headers:    http.Header{"Content-Type": {"text/event-stream"}},
 				Body: []byte("data: {\"id\":\"chat-1\",\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hello \"}}]}\n\n" +
 					"data: {\"id\":\"chat-1\",\"model\":\"glm-5.3\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"world\"},\"finish_reason\":\"stop\"}]}\n\n" +
-					"data: {\"id\":\"chat-1\",\"choices\":[],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":2,\"total_tokens\":11}}\n\n" +
+					"data: {\"id\":\"chat-1\",\"choices\":[],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":2,\"total_tokens\":11,\"credit\":0.01}}\n\n" +
 					"data: [DONE]\n\n"),
 			}, nil
 		}
@@ -435,8 +435,21 @@ func TestExecuteAggregatesTheStream(t *testing.T) {
 	if out.Choices[0].Message.Content != "Hello world" || out.Choices[0].FinishReason != "stop" {
 		t.Fatalf("message = %+v", out.Choices[0])
 	}
-	if out.Usage["total_tokens"] != float64(11) {
+	if out.Usage["total_tokens"] != float64(11) || out.Usage["credit"] != 0.01 {
 		t.Fatalf("usage = %v", out.Usage)
+	}
+	wire, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Measurements json.RawMessage `json:"usage_measurements"`
+	}
+	if err := json.Unmarshal(wire, &result); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(result.Measurements); got != `[{"name":"credits","value":0.01,"unit":"credits"}]` {
+		t.Fatalf("usage_measurements = %s", got)
 	}
 	var sent map[string]any
 	if err := json.Unmarshal(upstream.Body, &sent); err != nil {
@@ -525,8 +538,11 @@ func TestExecuteStreamForwardsFrames(t *testing.T) {
 		next++
 		return hostReadResponse{Payload: chunk, Done: next == len(chunks)}, nil
 	}
-	emitStreamFrame = func(id string, payload []byte) error {
+	emitStreamFrame = func(id string, payload []byte, measurements []usageMeasurement) error {
 		emitted = append(emitted, append([]byte(nil), payload...))
+		if len(measurements) != 0 {
+			t.Errorf("stream without credit field reported measurements: %v", measurements)
+		}
 		return nil
 	}
 	defer func() {
@@ -585,10 +601,12 @@ func TestExecuteStreamFramesTailAndPrefixedEvents(t *testing.T) {
 	// First event carries an event: field; last event lacks the trailing blank line.
 	chunks := [][]byte{
 		[]byte("event: chunk\ndata: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"A\"}}]}\n\n"),
-		[]byte("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":1}}"),
+		[]byte("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":1,\"credit\":"),
+		[]byte("0}}"),
 	}
 	next := 0
 	var emitted [][]byte
+	var emittedMeasurements [][]usageMeasurement
 	finished := make(chan struct{})
 	pumpFinished = func(string) { close(finished) }
 	openHTTPStream = func(plan requestPlan, callbackID string) (hostStreamResponse, error) {
@@ -602,8 +620,9 @@ func TestExecuteStreamFramesTailAndPrefixedEvents(t *testing.T) {
 		next++
 		return hostReadResponse{Payload: chunk, Done: next == len(chunks)}, nil
 	}
-	emitStreamFrame = func(id string, payload []byte) error {
+	emitStreamFrame = func(id string, payload []byte, measurements []usageMeasurement) error {
 		emitted = append(emitted, append([]byte(nil), payload...))
+		emittedMeasurements = append(emittedMeasurements, measurements)
 		return nil
 	}
 	defer func() {
@@ -625,9 +644,12 @@ func TestExecuteStreamFramesTailAndPrefixedEvents(t *testing.T) {
 		t.Fatalf("emitted %d frames, want 2: %q", len(emitted), emitted)
 	}
 	want0 := "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"A\"}}]}\n\n"
-	want1 := "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":1}}\n\n"
+	want1 := "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":1,\"credit\":0}}\n\n"
 	if string(emitted[0]) != want0 || string(emitted[1]) != want1 {
 		t.Fatalf("emitted = %q / %q, want %q / %q", emitted[0], emitted[1], want0, want1)
+	}
+	if got, err := json.Marshal(emittedMeasurements); err != nil || string(got) != `[null,[{"name":"credits","value":0,"unit":"credits"}]]` {
+		t.Fatalf("measurements by frame = %s (err %v)", got, err)
 	}
 }
 
@@ -642,7 +664,7 @@ func TestExecuteStreamRejectsARefusalInsideAnOKStream(t *testing.T) {
 	readStreamChunk = func(id string) (hostReadResponse, error) {
 		return hostReadResponse{Payload: []byte("data: {\"code\":11128,\"msg\":\"Illegal API invocation from an unapproved channel\"}\n\n"), Done: true}, nil
 	}
-	emitStreamFrame = func(id string, payload []byte) error { return nil }
+	emitStreamFrame = func(string, []byte, []usageMeasurement) error { return nil }
 	defer func() {
 		openHTTPStream = openUpstreamStream
 		readStreamChunk = readHostStream
@@ -891,7 +913,7 @@ func TestAMidStreamRefusalClosesWithItsStatus(t *testing.T) {
 		}
 		return hostReadResponse{Payload: []byte("data: {\"code\":11128,\"msg\":\"Illegal API invocation from an unapproved channel\"}\n\n"), Done: true}, nil
 	}
-	emitStreamFrame = func(id string, payload []byte) error { return nil }
+	emitStreamFrame = func(string, []byte, []usageMeasurement) error { return nil }
 	closed := make(chan *pluginabi.Error, 1)
 	closeHostStreamWith = func(id, message string, err error) {
 		var detail *pluginabi.Error
@@ -983,7 +1005,7 @@ func TestExecuteStreamAnswersBeforeAThinkingModel(t *testing.T) {
 		return hostReadResponse{Done: true}, nil
 	}
 	emitted := make(chan string, 4)
-	emitStreamFrame = func(_ string, payload []byte) error { emitted <- string(payload); return nil }
+	emitStreamFrame = func(_ string, payload []byte, _ []usageMeasurement) error { emitted <- string(payload); return nil }
 	finished := make(chan struct{})
 	pumpFinished = func(string) { close(finished) }
 	defer func() {
@@ -1027,7 +1049,7 @@ func TestExecuteStreamReportsACanceledCaller(t *testing.T) {
 	readStreamChunk = func(string) (hostReadResponse, error) {
 		return hostReadResponse{}, &transportError{cause: "context canceled"}
 	}
-	emitStreamFrame = func(string, []byte) error { return nil }
+	emitStreamFrame = func(string, []byte, []usageMeasurement) error { return nil }
 	finished := make(chan struct{})
 	pumpFinished = func(string) { close(finished) }
 	defer func() {
