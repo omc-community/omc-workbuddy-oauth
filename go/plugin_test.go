@@ -563,6 +563,40 @@ func TestExecuteMapsRefusals(t *testing.T) {
 	}
 }
 
+func TestChannelRefusalLeavesCredentialSelectionToCPA(t *testing.T) {
+	resetPluginState()
+	chats := 0
+	sender := &fakeSender{reply: func(req pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
+		if strings.HasSuffix(req.URL, modelsPath) {
+			return jsonReply(200, `{"code":0,"data":{"agents":[{"name":"cli","models":["glm-5.3"]}],"models":[{"id":"glm-5.3"}]}}`), nil
+		}
+		chats++
+		if chats == 1 {
+			return jsonReply(400, `{"code":11128,"msg":"channel refused"}`), nil
+		}
+		return jsonReply(200, `data: {"choices":[{"delta":{"content":"ok"}}]}`), nil
+	}}
+	req := pluginapi.ExecutorRequest{
+		AuthID: "first", StorageJSON: testCredential(siteWorkBuddy), Model: "glm-5.3",
+		Payload:  []byte(`{"messages":[{"role":"user","content":"hi"}]}`),
+		Metadata: map[string]any{"request_id": "same-request"},
+	}
+	_, err := execute(req, sender)
+	var detail *pluginabi.Error
+	if !errors.As(err, &detail) || !detail.IsRequestScoped() || chats != 1 {
+		t.Fatalf("first dispatch: calls=%d, err=%v", chats, err)
+	}
+	// Only a new host dispatch may try another credential, even with the same lifecycle ID.
+	c := testAccount(t)
+	c.UID = "other"
+	req.AuthID = "second"
+	req.StorageJSON = mustJSON(t, c)
+	out, err := execute(req, sender)
+	if err != nil || chats != 2 || !strings.Contains(string(out.Payload), `"content":"ok"`) {
+		t.Fatalf("second host dispatch: calls=%d, err=%v", chats, err)
+	}
+}
+
 func TestExecutePreservesRefusalInOKResponse(t *testing.T) {
 	resetPluginState()
 	const refusal = `{"error":{"data":{"code":11128,"msg":"invalid data: channel refused","requestId":"trace-123"}}}`
@@ -575,7 +609,7 @@ func TestExecutePreservesRefusalInOKResponse(t *testing.T) {
 		}}
 		_, err := execute(pluginapi.ExecutorRequest{Model: "glm-5.3", Payload: []byte(`{"messages":[{"role":"user","content":"hi"}]}`), StorageJSON: testCredential(siteWorkBuddy)}, sender)
 		var detail *pluginabi.Error
-		if !errors.As(err, &detail) || detail.Code != "forbidden" || !strings.Contains(detail.Message, "upstream HTTP 200") || !strings.Contains(detail.Message, "trace-123") {
+		if !errors.As(err, &detail) || !detail.IsRequestScoped() || !strings.Contains(detail.Message, "upstream HTTP 200") || !strings.Contains(detail.Message, "trace-123") {
 			t.Fatalf("unexpected refusal for %q: %#v", raw, err)
 		}
 	}
@@ -605,7 +639,7 @@ func TestStreamRefusalAfterContentStopsDelivery(t *testing.T) {
 data: {"code":11128,"msg":"Illegal API invocation from an unapproved channel","usage":{"credit":"0"}}
 
 `))
-	if pump.deliver(frames) || emitted != 1 || detail == nil || detail.Code != "forbidden" {
+	if pump.deliver(frames) || emitted != 1 || detail == nil || !detail.IsRequestScoped() {
 		t.Fatalf("emitted %d frames, detail = %#v", emitted, detail)
 	}
 }
@@ -787,7 +821,7 @@ func TestStreamWithoutSSEEvents(t *testing.T) {
 		p := streamPump{reply: upstreamResponse{credential: testAccount(t), status: 200}}
 		_, err := p.first()
 		var detail *pluginabi.Error
-		if !errors.As(err, &detail) || detail.HTTPStatus != tc.status || (tc.status == 403 && detail.Code != "forbidden") {
+		if !errors.As(err, &detail) || detail.HTTPStatus != tc.status || (tc.status == 403 && !detail.IsRequestScoped()) {
 			t.Errorf("%q: got %v, want %d", tc.body, err, tc.status)
 		}
 	}
@@ -819,7 +853,7 @@ func TestExecuteStreamRejectsARefusalInsideAnOKStream(t *testing.T) {
 		t.Fatal("stream pump did not finish")
 	}
 	var perr *pluginabi.Error
-	if !errors.As(err, &perr) || perr.HTTPStatus != http.StatusForbidden {
+	if !errors.As(err, &perr) || perr.HTTPStatus != http.StatusForbidden || !perr.IsRequestScoped() {
 		t.Fatalf("err = %#v", err)
 	}
 }
@@ -1013,6 +1047,31 @@ func TestARefusalOutlivesTheProcess(t *testing.T) {
 	}
 }
 
+func TestOfflineModelCannotReturnViaFallback(t *testing.T) {
+	resetPluginState()
+	sender := &fakeSender{reply: func(req pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
+		if strings.HasSuffix(req.URL, modelsPath) {
+			return jsonReply(200, `{"code":0,"data":{"agents":[{"name":"cli","models":["glm-5.3","auto"]}],"models":[{"id":"glm-5.3"},{"id":"auto"}]}}`), nil
+		}
+		return jsonReply(400, `{"code":11166,"msg":"model is offline"}`), nil
+	}}
+	req := pluginapi.ExecutorRequest{StorageJSON: testCredential(siteWorkBuddy), Model: "glm-5.3", Payload: []byte(`{"messages":[{"role":"user","content":"hi"}]}`)}
+	for i := 0; i < 2; i++ {
+		_, err := execute(req, sender)
+		var detail *pluginabi.Error
+		if !errors.As(err, &detail) || detail.Code != "unknown_model" {
+			t.Errorf("attempt %d: %v", i, err)
+		}
+	}
+	if sender.count() != 2 {
+		t.Fatalf("want one config read and one chat, got %d", sender.count())
+	}
+	out, err := modelsForAuth(pluginapi.AuthModelRequest{StorageJSON: req.StorageJSON}, sender)
+	if err != nil || len(out.Models) != 1 || out.Models[0].ID != "auto" {
+		t.Fatalf("offline model still advertised: %v %v", out, err)
+	}
+}
+
 func TestAModelThePlanRefusesIsHiddenAndNotRetried(t *testing.T) {
 	resetPluginState()
 	chats := 0
@@ -1134,7 +1193,7 @@ func TestAMidStreamRefusalClosesWithItsStatus(t *testing.T) {
 		if detail == nil {
 			t.Fatal("the stream was closed without an error_detail")
 		}
-		if detail.HTTPStatus != http.StatusForbidden || detail.Code != "forbidden" {
+		if detail.HTTPStatus != http.StatusForbidden || !detail.IsRequestScoped() {
 			t.Fatalf("detail = %d %s", detail.HTTPStatus, detail.Code)
 		}
 	default:

@@ -188,8 +188,20 @@ func (r upstreamResponse) classify(reply chunkMetadata) error {
 		site = siteSpec{Name: "WorkBuddy"}
 	}
 	code, message, requestID := reply.refusal()
-	if code == "11128" {
-		return pluginabi.NewError("forbidden", refusalMessage(site.Name, code, status, requestID, message), http.StatusForbidden)
+	switch code {
+	case "11128", "11133", "11159":
+		httpStatus := http.StatusBadRequest
+		if code == "11128" {
+			httpStatus = http.StatusForbidden
+		}
+		return pluginabi.NewError(pluginabi.ErrorCodeRequestScoped, refusalMessage(site.Name, code, status, requestID, message), httpStatus)
+	case "11140":
+		failure := pluginabi.NewError("restricted", refusalMessage(site.Name, code, status, requestID, message), http.StatusForbidden)
+		failure.CredentialScoped = true
+		return failure
+	case "11166":
+		denyModel(c, r.model, "")
+		return pluginabi.NewError("unknown_model", refusalMessage(site.Name, code, status, requestID, message), http.StatusBadRequest)
 	}
 	if message == "" {
 		if status >= 200 && status < 300 {

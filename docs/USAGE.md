@@ -332,8 +332,8 @@ The chat request body is shaped for the endpoint:
   and WorkBuddy would spend the whole budget on reasoning.
 - Identity lines WorkBuddy refuses as an "unapproved channel" (error `11128`) are
   reworded, including Claude Code's billing header and the DeepSeek Harness opener.
-  The list is what has been met so far, not a rule; a refusal that survives it is
-  reported as a 403 with WorkBuddy's own message.
+  A remaining `11128` is reported as a request-scoped 403 with WorkBuddy's own
+  message.
 
 Token counting is not supported and answers `501`. WorkBuddy documents no
 token-count endpoint, and a guess would misbill clients that trust it.
@@ -395,20 +395,28 @@ sees the mapped status:
 | --- | --- |
 | `401` | `401`, sign-in expired, sign in again |
 | `402` | `402`, credits are spent |
-| `403`, code `11128` (unapproved channel), `11153`, `11158` (no entitlement) | `403` with WorkBuddy's message |
+| Code `11128` (channel or message rejection) | `403`, code `request_scoped`, no credential or model cooldown |
+| Code `11133` (invalid parameters) or `11159` (invalid thinking signature) | `400`, code `request_scoped`; no automatic replay or signature fabrication |
+| Code `11140` (account restricted) | `403`, code `restricted`, credential-scoped |
+| Code `11166` (model offline) | `400`, code `unknown_model`; hidden for this account for twelve hours, including fallback lookup |
+| `403`, code `11153`, `11158` (no entitlement) | `403` with WorkBuddy's message |
 | `429`, code `14018` | `429`, rate limited, with WorkBuddy's message including when the allowance resets |
 | `400`, code `10085` (client identity refused) | `400` with WorkBuddy's message |
 | A `400` saying `model [...] is not allowed for user type [...]` | `400`, code `unknown_model`, worded as the model not being available for the plan; the model is hidden from that credential's list for twelve hours |
 | A `400` saying `prompt is too long` | `400`, worded as the prompt being longer than the model takes |
 | Any other `4xx` | The upstream status with WorkBuddy's message and code |
-
-The `14018` refusal is model-scoped on purpose: WorkBuddy's own message says
-another model still works, so only the reporting model rests. CPA v8.0.62 and
-later keep that scope; the plugin never asks CPA to cool the whole credential.
 | `5xx` | `502` |
 | Transport failure, or an unavailable upstream stream | `503` |
 | The caller closed the request before WorkBuddy answered (`context canceled`) | `499`, code `client_closed` |
 | WorkBuddy did not answer within the host's limit (`deadline exceeded`) | `504`, code `upstream_timeout` |
+
+CPA owns retries, credential selection and provider fallback. A `request_scoped`
+error stops the request by default, including other providers. A host rule with
+`action: continue` can select another WorkBuddy credential before reaching a
+backup provider. Each dispatch is independent, even with the same request ID.
+The plugin does not retry or cache channel refusals across dispatches.
+
+The `14018` frequency limit applies to one model, not the whole credential.
 
 Other behaviour worth knowing:
 

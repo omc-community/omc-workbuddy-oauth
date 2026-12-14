@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -164,4 +165,56 @@ func testAccount(t *testing.T) credential {
 		t.Fatal(err)
 	}
 	return c
+}
+
+func TestWorkBuddyErrorScopes(t *testing.T) {
+	for _, tc := range []struct {
+		body   string
+		status int
+		scope  string
+	}{
+		{`{"code":11140,"msg":"account restricted"}`, 403, "restricted"},
+		{`{"error":{"code":"400001","internal_code":"11159","message":"invalid signature"}}`, 400, "request_scoped"},
+		{`{"code":11133,"msg":"Invalid request parameters"}`, 400, "request_scoped"},
+		{`{"code":11133,"error":{"internal_code":11159,"message":"invalid signature"}}`, 400, "request_scoped"},
+	} {
+		err := upstreamResponse{credential: testAccount(t), status: 200}.httpFailure([]byte(tc.body))
+		var detail *pluginabi.Error
+		if !errors.As(err, &detail) || detail.Code != tc.scope || detail.HTTPStatus != tc.status || detail.CredentialScoped != (tc.scope == "restricted") || detail.Retryable {
+			t.Errorf("%s: %#v", tc.body, err)
+			continue
+		}
+		if strings.Contains(tc.body, "11159") && !strings.Contains(detail.Message, "11159") {
+			t.Error("missing signature code")
+		}
+	}
+}
+
+func TestWorkBuddyRequestRefusals(t *testing.T) {
+	for _, tc := range []struct{ body, reason string }{
+		{`{"code":11128,"msg":"Illegal API invocation from an unapproved channel","requestId":"trace-123"}`, "Illegal API invocation from an unapproved channel"},
+		{`{"code":"11128","msg":"first message is not system prompt","requestId":"trace-123"}`, "first message is not system prompt"},
+		{`{"error":{"internal_code":11128,"message":"channel refused","request_id":"trace-123"}}`, "channel refused"},
+		{`{"code":400,"error":{"code":11128,"message":"channel refused","request_id":"trace-123"}}`, "channel refused"},
+		{`{"code":11128,"error":{"code":"invalid_request","message":"channel refused","request_id":"trace-123"}}`, "channel refused"},
+		{`{"error":{"data":{"code":11128,"msg":"channel refused","requestId":"trace-123"}}}`, "channel refused"},
+	} {
+		err := upstreamResponse{credential: credential{Site: siteWorkBuddy}, status: 400}.httpFailure([]byte(tc.body))
+		var detail *pluginabi.Error
+		if !errors.As(err, &detail) || !detail.IsRequestScoped() || detail.HTTPStatus != http.StatusForbidden || detail.Retryable {
+			t.Fatalf("unexpected routing for %s: %#v", tc.body, err)
+		}
+		for _, part := range []string{"11128", tc.reason, "trace-123", "HTTP 400"} {
+			if !strings.Contains(detail.Message, part) || strings.Contains(detail.Message, "agent identity line") {
+				t.Fatalf("unexpected refusal: %q", detail.Message)
+			}
+		}
+	}
+	for _, body := range []string{`{"code":11153,"msg":"not entitled"}`, `{"code":11158,"msg":"not entitled"}`, `{"msg":"forbidden","requestId":"11128"}`} {
+		err := upstreamResponse{credential: credential{Site: siteWorkBuddy}, status: 403}.httpFailure([]byte(body))
+		var detail *pluginabi.Error
+		if !errors.As(err, &detail) || detail.Code != "forbidden" || detail.HTTPStatus != http.StatusForbidden {
+			t.Fatalf("unexpected entitlement mapping: %#v", err)
+		}
+	}
 }
