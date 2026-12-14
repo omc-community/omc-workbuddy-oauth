@@ -48,12 +48,6 @@ func denialFilePath() string {
 	return filepath.Join(dir, denialsFileName)
 }
 
-// storedAccountKey is the account key a persisted record is filed under. The
-// in-memory key uses a NUL separator, which a JSON document should not carry.
-func storedAccountKey(c credential) string {
-	return c.Site + ":" + c.UID
-}
-
 // loadDenials reads the persisted refusals into the in-memory map, dropping the
 // ones that have lapsed. A missing or unreadable document is not an error.
 func loadDenials() {
@@ -81,12 +75,11 @@ func loadDenials() {
 	denialMu.Lock()
 	defer denialMu.Unlock()
 	denialsLoaded = true
-	for account, models := range store.Accounts {
+	for key, models := range store.Accounts {
 		for model, record := range models {
 			if !record.Until.After(now) {
 				continue
 			}
-			key := strings.Replace(account, ":", "\x00", 1)
 			if denials[key] == nil {
 				denials[key] = map[string]modelDenial{}
 			}
@@ -108,12 +101,11 @@ func saveDenials() {
 	now := time.Now()
 	store := denialStore{Accounts: map[string]map[string]denialRecord{}}
 	denialMu.Lock()
-	for account, models := range denials {
+	for key, models := range denials {
 		for model, record := range models {
 			if !record.until.After(now) {
 				continue
 			}
-			key := strings.Replace(account, "\x00", ":", 1)
 			if store.Accounts[key] == nil {
 				store.Accounts[key] = map[string]denialRecord{}
 			}

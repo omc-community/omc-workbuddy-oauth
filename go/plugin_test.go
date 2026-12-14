@@ -732,6 +732,25 @@ func TestDenialsArePerAccountAndLapse(t *testing.T) {
 	}
 }
 
+func TestDeniedModelCannotReturnFromShippedCatalogue(t *testing.T) {
+	resetPluginState()
+	useTestAuthDir(t, t.TempDir())
+	sender := &fakeSender{reply: func(pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
+		return jsonReply(200, `{"code":0,"data":{"models":[{"id":"auto"}]}}`), nil
+	}}
+	for _, site := range []string{siteWorkBuddy, siteWorkBuddyAI} {
+		c := credential{Site: site, UID: "user-1"}
+		spec := mustSpec(t, site)
+		if _, ok := findModel(sender, c, spec, "glm-5.3"); !ok {
+			t.Fatalf("%s: missing fallback before denial", site)
+		}
+		denyModel(c, "glm-5.3", "test-plan")
+		if _, ok := findModel(sender, c, spec, "GLM-5.3"); ok {
+			t.Errorf("%s: fallback restored a denied model", site)
+		}
+	}
+}
+
 func TestExcludedModelsAreNeverAdvertised(t *testing.T) {
 	resetPluginState()
 	if err := configure([]byte("exclude_models: [gpt-6-luna, \"GLM-5.3\"]\n")); err != nil {
@@ -780,6 +799,37 @@ func TestAnExcludeEntryThatIsNotAModelIdIsRefused(t *testing.T) {
 		if err := configure([]byte(raw)); err == nil {
 			t.Fatalf("%q was accepted", raw)
 		}
+	}
+}
+
+func TestModelAvailabilityByEnterprise(t *testing.T) {
+	resetPluginState()
+	dir := t.TempDir()
+	useTestAuthDir(t, dir)
+	personal := testAccount(t)
+	team, other := personal, personal
+	team.EnterpriseID, other.EnterpriseID = "one", "two"
+	sender := &fakeSender{reply: func(pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
+		return jsonReply(200, `{"code":0,"data":{"agents":[{"name":"cli","models":["glm-5.3"]}],"models":[{"id":"glm-5.3"}]}}`), nil
+	}}
+	for _, c := range []credential{personal, team, other, team} {
+		fetchListing(sender, c, mustSpec(t, c.Site), false)
+	}
+	if sender.count() != 3 {
+		t.Errorf("got %d catalogue requests for three account contexts", sender.count())
+	}
+	denyModel(personal, "glm-5.3", "personal_free_user")
+	denyModel(team, "other-model", "team")
+	for _, phase := range []string{"in memory", "after reload"} {
+		if !modelDenied(personal, "glm-5.3") || modelDenied(team, "glm-5.3") || !modelDenied(team, "other-model") || modelDenied(other, "other-model") || modelDenied(personal, "other-model") {
+			t.Errorf("incorrect model denial scope %s", phase)
+		}
+		resetPluginState()
+	}
+	data, err := os.ReadFile(filepath.Join(dir, denialsFileName))
+	var store denialStore
+	if err != nil || json.Unmarshal(data, &store) != nil || store.Accounts[personal.Site+":"+personal.UID]["glm-5.3"].Until.IsZero() {
+		t.Fatal("legacy personal denial key changed")
 	}
 }
 

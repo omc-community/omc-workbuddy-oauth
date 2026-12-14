@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"sort"
 	"strings"
@@ -282,7 +283,14 @@ var listingCache struct {
 
 const listingTTL = 10 * time.Minute
 
-func listingKey(c credential) string { return c.Site + "\x00" + c.UID }
+// Share a key between catalogue entries and persisted denials. Keep the
+// legacy site:uid spelling for personal accounts only.
+func listingKey(c credential) string {
+	if c.EnterpriseID == "" {
+		return c.Site + ":" + c.UID
+	}
+	return "enterprise:" + c.Site + ":" + url.QueryEscape(c.UID) + ":" + url.QueryEscape(c.EnterpriseID)
+}
 
 // fetchListing reads the account's own model list. A failed read keeps the last
 // good list for that account, and the build's shipped list when there is none.
@@ -356,7 +364,7 @@ func usableModels(spec siteSpec, body []byte) ([]workbuddyModel, error) {
 // as a credential-model mismatch and routes elsewhere.
 func findModel(sender httpSender, c credential, spec siteSpec, model string) (workbuddyModel, bool) {
 	want := strings.ToLower(strings.TrimSpace(model))
-	if modelExcluded(want) {
+	if modelExcluded(want) || modelDenied(c, want) {
 		return workbuddyModel{}, false
 	}
 	look := func(models []workbuddyModel) (workbuddyModel, bool) {
