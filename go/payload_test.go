@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -94,6 +95,23 @@ func TestNormalizeChatRewordsRefusedLines(t *testing.T) {
 	user := chat["messages"].([]any)[1].(map[string]any)["content"].(string)
 	if !strings.Contains(user, "Anthropic's CLI for Claude") {
 		t.Fatalf("the user's words were not reworded: %q", user)
+	}
+}
+
+func TestNormalizeChatDropsEmptySystemWithoutDuplicatingTheTail(t *testing.T) {
+	for _, tc := range []struct{ name, input, want string }{
+		{"leading", `[{"role":"system","content":"x-anthropic-billing-header: test"},{"role":"user","content":"hi"}]`, `[{"role":"system","content":"You are a helpful assistant."},{"role":"user","content":"hi"}]`},
+		{"parts", `[{"role":"system","content":"keep"},{"role":"system","content":[{"type":"text","text":"x-anthropic-billing-header: test"}]},{"role":"tool","content":"result"}]`, `[{"role":"system","content":"keep"},{"role":"tool","content":"result"}]`},
+		{"only", `[{"role":"system","content":"x-anthropic-billing-header: test"}]`, `[{"role":"system","content":"You are a helpful assistant."}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chat := chatOf(t, `{"messages":`+tc.input+`}`)
+			normalizeChat(chat, workbuddyModel{})
+			want := chatOf(t, `{"messages":`+tc.want+`}`)
+			if !reflect.DeepEqual(chat, want) {
+				t.Fatalf("normalized = %#v, want %#v", chat, want)
+			}
+		})
 	}
 }
 

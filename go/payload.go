@@ -60,7 +60,7 @@ func unflagged(text string) string {
 // unflag rewords the refused lines in every message of a chat and reports whether
 // it changed anything. A system message that held nothing else is dropped, as the
 // billing header's block is.
-func unflag(messages []any) bool {
+func unflag(messages []any) ([]any, bool) {
 	changed := false
 	for i := len(messages) - 1; i >= 0; i-- {
 		m, ok := messages[i].(map[string]any)
@@ -115,7 +115,7 @@ func unflag(messages []any) bool {
 			}
 		}
 	}
-	return changed
+	return messages, changed
 }
 
 // reasoningOf is an earlier turn's thinking as a client sent it: DeepSeek-style
@@ -214,17 +214,20 @@ func normalizeChat(chat map[string]any, model workbuddyModel) bool {
 			changed = true
 		}
 	}
-	if unflag(messages) {
-		changed = true
-	}
+	messages, reworded := unflag(messages)
+	changed = changed || reworded
 	if asReasoning(messages) {
 		changed = true
 	}
-	if first, ok := messages[0].(map[string]any); !ok || first["role"] != "system" {
-		chat["messages"] = append([]any{map[string]any{"role": "system", "content": defaultSystem}}, messages...)
-		messages = chat["messages"].([]any)
+	var first map[string]any
+	if len(messages) > 0 {
+		first, _ = messages[0].(map[string]any)
+	}
+	if first["role"] != "system" {
+		messages = append([]any{map[string]any{"role": "system", "content": defaultSystem}}, messages...)
 		changed = true
 	}
+	chat["messages"] = messages
 	if model.Default != "" && !namedEffort(chat) {
 		if limit, ok := chat["max_tokens"]; !ok || !(numberOf(limit) > 0 && numberOf(limit) <= smallBudget) {
 			chat["reasoning_effort"] = model.Default
