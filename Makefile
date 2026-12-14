@@ -22,7 +22,7 @@ build: check-release
 	cd go && CGO_ENABLED=1 GOOS=$(GOOS) GOARCH=$(GOARCH) go build -trimpath -buildmode=c-shared -ldflags "$(GO_LDFLAGS)" -o ../build/$(PLUGIN_ID).$(PLUGIN_EXT) .
 	rm -f build/$(PLUGIN_ID).h
 	python3 .github/scripts/release_metadata.py --version "$(VERSION)" --library build/$(PLUGIN_ID).$(PLUGIN_EXT)
-	if [ "$(GOOS)/$(GOARCH)" = "$$(go env GOOS)/$$(go env GOARCH)" ]; then python3 .github/scripts/smoke-native.py --library build/$(PLUGIN_ID).$(PLUGIN_EXT) --version "$(VERSION)"; fi
+	if [ "$(GOOS)/$(GOARCH)" = "$$(go env GOHOSTOS)/$$(go env GOHOSTARCH)" ]; then python3 .github/scripts/smoke-native.py --library build/$(PLUGIN_ID).$(PLUGIN_EXT) --version "$(VERSION)"; fi
 
 package: build
 	python3 .github/scripts/package-release.py --library build/$(PLUGIN_ID).$(PLUGIN_EXT) --archive build/$(PLUGIN_ID)_$(VERSION)_$(GOOS)_$(GOARCH).zip --checksum build/$(PLUGIN_ID)_$(VERSION)_$(GOOS)_$(GOARCH).zip.sha256 --descriptor build/$(PLUGIN_ID).omc.json --version "$(VERSION)"
