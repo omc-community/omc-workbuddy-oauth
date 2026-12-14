@@ -246,6 +246,7 @@ func openUpstreamStream(plan requestPlan, callbackID string) (hostStreamResponse
 // prefix, while same-format OpenAI streams pass through the host's SSE
 // deframer. An event with no data (a comment, a keep-alive) is not forwarded.
 type streamPump struct {
+	done       bool
 	source     string
 	target     string
 	buffer     sseBuffer
@@ -253,13 +254,6 @@ type streamPump struct {
 	// headers are the response headers the stream opened with. A refusal inside
 	// the stream has no headers of its own, so this is where its retry window is.
 	headers http.Header
-}
-
-// pumpStart is what the pump found before the client was answered: the stream's
-// first events, or the refusal that ended it.
-type pumpStart struct {
-	frames []sseFrame
-	err    error
 }
 
 // firstFrameWindow is how long a streaming request waits for WorkBuddy's first
@@ -271,33 +265,37 @@ type pumpStart struct {
 // catches a refusal WorkBuddy writes as the stream's first event.
 var firstFrameWindow = 2 * time.Second
 
-// first reads until the stream's first events arrive, tells the caller what it
-// found, and returns it. A refusal in those first bytes keeps its real status.
-func (p *streamPump) first(ready chan<- pumpStart) pumpStart {
-	var frames []sseFrame
-	for attempt := 0; attempt < 8 && len(frames) == 0; attempt++ {
-		r, err := readStreamChunk(p.source)
+func (p *streamPump) read() ([]sseFrame, error) {
+	chunk, err := readStreamChunk(p.source)
+	if err != nil {
+		return nil, err
+	}
+	frames := p.buffer.push(chunk.Payload)
+	p.done = chunk.Done
+	if p.done {
+		frames = append(frames, p.buffer.flush()...)
+	}
+	return frames, nil
+}
+
+// Keep the first batch until CPA knows whether it can open the client stream.
+func (p *streamPump) first() ([]sseFrame, error) {
+	for attempt := 0; attempt < 8 && !p.done; attempt++ {
+		frames, err := p.read()
 		if err != nil {
-			start := pumpStart{err: transportFailure(err)}
-			ready <- start
-			return start
+			return nil, transportFailure(err)
 		}
-		frames = append(frames, p.buffer.push(r.Payload)...)
-		if r.Done {
-			frames = append(frames, p.buffer.flush()...)
-			break
+		if len(frames) == 0 {
+			continue
 		}
+		for _, frame := range frames {
+			if err := refusalOf(frame.Data); err != nil {
+				return nil, classifyUpstream(p.credential, refusalStatus(err), p.headers, frame.Data)
+			}
+		}
+		return frames, nil
 	}
-	for _, frame := range frames {
-		if err := refusalOf(frame.Data); err != nil {
-			start := pumpStart{err: classifyUpstream(p.credential, refusalStatus(err), p.headers, frame.Data)}
-			ready <- start
-			return start
-		}
-	}
-	start := pumpStart{frames: frames}
-	ready <- start
-	return start
+	return nil, nil
 }
 
 // deliver forwards complete events as framed SSE events, and reports false
@@ -328,26 +326,18 @@ func framedEvent(frame sseFrame) []byte {
 }
 
 func (p *streamPump) run() {
-	for {
-		r, err := readStreamChunk(p.source)
+	for !p.done {
+		frames, err := p.read()
 		if err != nil {
 			closeHostStreamWith(p.target, streamFailureMessage(err), transportFailure(err))
 			return
 		}
-		if !p.deliver(p.buffer.push(r.Payload)) {
-			return
-		}
-		if r.Done {
-			if !p.deliver(p.buffer.flush()) {
-				return
-			}
-			// The host writes the terminal marker itself: its handler ends the
-			// client's stream, and its translator tail turns the stream's end
-			// into whatever the client's protocol closes with.
-			closeStream(p.target, "")
+		if !p.deliver(frames) {
 			return
 		}
 	}
+	// CPA owns the terminal marker for the client's protocol.
+	closeStream(p.target, "")
 }
 
 // executeStream opens the upstream stream, rejects a refusal before any chunk
@@ -385,36 +375,35 @@ func executeStream(req pluginapi.ExecutorRequest, callbackID, streamID string, s
 	// inside firstFrameWindow.
 	pump := &streamPump{source: response.StreamID, target: streamID, credential: plan.Credential, headers: response.Headers}
 	started := make(chan bool, 1)
-	ready := make(chan pumpStart, 1)
+	ready := make(chan error, 1)
 	go func() {
+		if pumpFinished != nil {
+			defer pumpFinished(pump.source)
+		}
 		defer release()
 		defer closeHostStream(pump.source)
-		defer func() {
-			if pumpFinished != nil {
-				pumpFinished(pump.source)
-			}
-		}()
-		start := pump.first(ready)
+		frames, err := pump.first()
+		ready <- err
 		answered := <-started
-		if start.err != nil {
+		if err != nil {
 			if answered {
 				// The client has the stream; end it with the refusal instead of
 				// leaving it open. The structured detail keeps the refusal's own
 				// status for the host's routing.
-				closeHostStreamWith(pump.target, start.err.Error(), start.err)
+				closeHostStreamWith(pump.target, err.Error(), err)
 			}
 			return
 		}
-		if !pump.deliver(start.frames) {
+		if !pump.deliver(frames) {
 			return
 		}
 		pump.run()
 	}()
 	select {
-	case start := <-ready:
-		if start.err != nil {
+	case err := <-ready:
+		if err != nil {
 			started <- false
-			return nil, start.err
+			return nil, err
 		}
 		started <- true
 	case <-time.After(firstFrameWindow):

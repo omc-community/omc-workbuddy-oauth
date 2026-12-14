@@ -596,6 +596,7 @@ func TestExecuteStreamForwardsFrames(t *testing.T) {
 	}
 	readStreamChunk = func(id string) (hostReadResponse, error) {
 		if next >= len(chunks) {
+			t.Error("host stream read again after Done")
 			return hostReadResponse{Done: true}, nil
 		}
 		chunk := chunks[next]
@@ -728,14 +729,20 @@ func TestExecuteStreamRejectsARefusalInsideAnOKStream(t *testing.T) {
 	readStreamChunk = func(id string) (hostReadResponse, error) {
 		return hostReadResponse{Payload: []byte("data: {\"code\":11128,\"msg\":\"Illegal API invocation from an unapproved channel\"}\n\n"), Done: true}, nil
 	}
-	emitStreamFrame = func(string, []byte, []usageMeasurement) error { return nil }
+	finished := make(chan struct{})
+	pumpFinished = func(string) { close(finished) }
 	defer func() {
 		openHTTPStream = openUpstreamStream
 		readStreamChunk = readHostStream
-		emitStreamFrame = emitStreamChunk
+		pumpFinished = nil
 	}()
 	body, _ := json.Marshal(map[string]any{"model": "glm-5.3", "messages": []map[string]any{{"role": "user", "content": "hi"}}})
 	_, err := executeStream(pluginapi.ExecutorRequest{Model: "glm-5.3", Payload: body, StorageJSON: testCredential(siteWorkBuddy)}, "cb", "stream-out", sender)
+	select {
+	case <-finished:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stream pump did not finish")
+	}
 	var perr *pluginabi.Error
 	if !errors.As(err, &perr) || perr.HTTPStatus != http.StatusForbidden {
 		t.Fatalf("err = %#v", err)
@@ -1006,27 +1013,23 @@ func TestAPlanRefusalUsesTheModelSupportCode(t *testing.T) {
 // refusal as a statusless 500 and no cooldown or rotation follows.
 func TestAMidStreamRefusalClosesWithItsStatus(t *testing.T) {
 	resetPluginState()
-	previous := firstFrameWindow
-	firstFrameWindow = 40 * time.Millisecond
-	defer func() { firstFrameWindow = previous }()
 	sender := &fakeSender{reply: func(req pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
 		return jsonReply(200, `{"code":0,"data":{"agents":[{"name":"cli","models":["glm-5.3"]}],"models":[{"id":"glm-5.3"}]}}`), nil
 	}}
 	openHTTPStream = func(plan requestPlan, callbackID string) (hostStreamResponse, error) {
 		return hostStreamResponse{StatusCode: 200, Headers: http.Header{"Content-Type": {"text/event-stream"}}, StreamID: "stream-1"}, nil
 	}
-	// Silence first, past the window, so the client is answered before the
-	// refusal shows; then the refusal, as WorkBuddy writes one into an OK stream.
-	reads := 0
-	readStreamChunk = func(id string) (hostReadResponse, error) {
-		reads++
-		if reads <= 2 {
-			time.Sleep(30 * time.Millisecond)
-			return hostReadResponse{}, nil
-		}
+	// Hold the first read until executeStream has returned the client headers.
+	previous := firstFrameWindow
+	firstFrameWindow = 0
+	releaseRead := make(chan struct{})
+	finished := make(chan struct{})
+	pumpFinished = func(string) { close(finished) }
+	readStreamChunk = func(string) (hostReadResponse, error) {
+		<-releaseRead
 		return hostReadResponse{Payload: []byte("data: {\"code\":11128,\"msg\":\"Illegal API invocation from an unapproved channel\"}\n\n"), Done: true}, nil
 	}
-	emitStreamFrame = func(string, []byte, []usageMeasurement) error { return nil }
+
 	closed := make(chan *pluginabi.Error, 1)
 	closeHostStreamWith = func(id, message string, err error) {
 		var detail *pluginabi.Error
@@ -1036,11 +1039,18 @@ func TestAMidStreamRefusalClosesWithItsStatus(t *testing.T) {
 	defer func() {
 		openHTTPStream = openUpstreamStream
 		readStreamChunk = readHostStream
-		emitStreamFrame = emitStreamChunk
+		firstFrameWindow = previous
+		pumpFinished = nil
 		closeHostStreamWith = closeStreamWithError
 	}()
 	body, _ := json.Marshal(map[string]any{"model": "glm-5.3", "messages": []map[string]any{{"role": "user", "content": "hi"}}})
 	out, err := executeStream(pluginapi.ExecutorRequest{Model: "glm-5.3", Payload: body, StorageJSON: testCredential(siteWorkBuddy)}, "cb", "stream-out", sender)
+	close(releaseRead)
+	select {
+	case <-finished:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stream pump did not finish")
+	}
 	if err != nil || out["headers"] == nil {
 		t.Fatalf("out = %v, err = %#v", out, err)
 	}
@@ -1052,7 +1062,7 @@ func TestAMidStreamRefusalClosesWithItsStatus(t *testing.T) {
 		if detail.HTTPStatus != http.StatusForbidden || detail.Code != "forbidden" {
 			t.Fatalf("detail = %d %s", detail.HTTPStatus, detail.Code)
 		}
-	case <-time.After(2 * time.Second):
+	default:
 		t.Fatal("the stream was never closed")
 	}
 }
