@@ -325,6 +325,8 @@ func TestRefreshPreservesManagementFields(t *testing.T) {
 		"headers":         map[string]any{"X-Test": "1"},
 		"excluded_models": []any{"m1"},
 		"model_aliases":   []any{map[string]any{"name": "m", "alias": "a"}},
+
+		"request_scoped_errors": []any{map[string]any{"status": 403, "match": []any{"(11128"}, "action": "continue"}},
 	}
 	resp, err := refreshCredential(pluginapi.AuthRefreshRequest{AuthID: "workbuddy-x.json", StorageJSON: testCredential(siteWorkBuddyAI), Metadata: metadata}, sender)
 	if err != nil {
@@ -583,7 +585,7 @@ func TestChannelRefusalLeavesCredentialSelectionToCPA(t *testing.T) {
 	}
 	_, err := execute(req, sender)
 	var detail *pluginabi.Error
-	if !errors.As(err, &detail) || !detail.IsRequestScoped() || chats != 1 {
+	if !errors.As(err, &detail) || detail.Code != "forbidden" || detail.HTTPStatus != 403 || detail.CredentialScoped || detail.Retryable || chats != 1 {
 		t.Fatalf("first dispatch: calls=%d, err=%v", chats, err)
 	}
 	// Only a new host dispatch may try another credential, even with the same lifecycle ID.
@@ -609,7 +611,7 @@ func TestExecutePreservesRefusalInOKResponse(t *testing.T) {
 		}}
 		_, err := execute(pluginapi.ExecutorRequest{Model: "glm-5.3", Payload: []byte(`{"messages":[{"role":"user","content":"hi"}]}`), StorageJSON: testCredential(siteWorkBuddy)}, sender)
 		var detail *pluginabi.Error
-		if !errors.As(err, &detail) || !detail.IsRequestScoped() || !strings.Contains(detail.Message, "upstream HTTP 200") || !strings.Contains(detail.Message, "trace-123") {
+		if !errors.As(err, &detail) || detail.Code != "forbidden" || !strings.Contains(detail.Message, "upstream HTTP 200") || !strings.Contains(detail.Message, "trace-123") {
 			t.Fatalf("unexpected refusal for %q: %#v", raw, err)
 		}
 	}
@@ -639,7 +641,7 @@ func TestStreamRefusalAfterContentStopsDelivery(t *testing.T) {
 data: {"code":11128,"msg":"Illegal API invocation from an unapproved channel","usage":{"credit":"0"}}
 
 `))
-	if pump.deliver(frames) || emitted != 1 || detail == nil || !detail.IsRequestScoped() {
+	if pump.deliver(frames) || emitted != 1 || detail == nil || detail.Code != "forbidden" {
 		t.Fatalf("emitted %d frames, detail = %#v", emitted, detail)
 	}
 }
@@ -821,7 +823,7 @@ func TestStreamWithoutSSEEvents(t *testing.T) {
 		p := streamPump{reply: upstreamResponse{credential: testAccount(t), status: 200}}
 		_, err := p.first()
 		var detail *pluginabi.Error
-		if !errors.As(err, &detail) || detail.HTTPStatus != tc.status || (tc.status == 403 && !detail.IsRequestScoped()) {
+		if !errors.As(err, &detail) || detail.HTTPStatus != tc.status || (tc.status == 403 && detail.Code != "forbidden") {
 			t.Errorf("%q: got %v, want %d", tc.body, err, tc.status)
 		}
 	}
@@ -853,7 +855,7 @@ func TestExecuteStreamRejectsARefusalInsideAnOKStream(t *testing.T) {
 		t.Fatal("stream pump did not finish")
 	}
 	var perr *pluginabi.Error
-	if !errors.As(err, &perr) || perr.HTTPStatus != http.StatusForbidden || !perr.IsRequestScoped() {
+	if !errors.As(err, &perr) || perr.HTTPStatus != http.StatusForbidden || perr.Code != "forbidden" {
 		t.Fatalf("err = %#v", err)
 	}
 }
@@ -1193,7 +1195,7 @@ func TestAMidStreamRefusalClosesWithItsStatus(t *testing.T) {
 		if detail == nil {
 			t.Fatal("the stream was closed without an error_detail")
 		}
-		if detail.HTTPStatus != http.StatusForbidden || !detail.IsRequestScoped() {
+		if detail.HTTPStatus != http.StatusForbidden || detail.Code != "forbidden" {
 			t.Fatalf("detail = %d %s", detail.HTTPStatus, detail.Code)
 		}
 	default:
