@@ -181,3 +181,21 @@ func TestUserTextsReadsTextParts(t *testing.T) {
 		t.Fatalf("texts = %v", got)
 	}
 }
+
+func TestToolChoiceAndCallOnlyTurns(t *testing.T) {
+	for _, tc := range []struct {
+		model, choice string
+		want, content any
+	}{
+		{"kimi-k3.1-pro", `{"type":"function","function":{"name":"lookup"}}`, "lookup", " "},
+		{"glm-5.3", `{"type":"required"}`, "required", nil},
+		{"glm-5.3", `"none"`, nil, nil},
+	} {
+		chat := chatOf(t, `{"tool_choice":`+tc.choice+`,"tools":[{"type":"function","function":{"name":"lookup"}}],"messages":[{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}}]}]}`)
+		normalizeChat(chat, workbuddyModel{Key: tc.model})
+		msg := chat["messages"].([]any)[1].(map[string]any)
+		if chat["tool_choice"] != tc.want || msg["content"] != tc.content || (chat["tools"] == nil) != (tc.want == nil) {
+			t.Errorf("%s: %+v", tc.model, chat)
+		}
+	}
+}

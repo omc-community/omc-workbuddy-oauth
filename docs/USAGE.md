@@ -313,7 +313,11 @@ An explicit zero is reported; a missing or invalid amount is omitted. The
 original response and normal token accounting are unchanged. Older CPA builds
 still serve inference but do not export this measurement.
 
-The request body is shaped for the endpoint:
+The chat request body is shaped for the endpoint:
+
+- Named functions and object-form `auto` and `required` choices become strings.
+  A `none` choice removes tool definitions. Kimi K3.1 Pro receives a space for
+  a tool-only assistant turn that otherwise has null or empty text.
 
 - `max_completion_tokens` becomes `max_tokens`, and `developer` becomes `system`.
 - A chat that does not open with a system message is given WorkBuddy's own default

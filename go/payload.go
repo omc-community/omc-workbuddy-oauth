@@ -196,7 +196,7 @@ func namedEffort(chat map[string]any) bool {
 //   - a chat that names no reasoning level is given the model's default, unless
 //     its budget is too small to have meant to think.
 func normalizeChat(chat map[string]any, model workbuddyModel) bool {
-	changed := false
+	changed := normalizeToolChoice(chat)
 	if limit, ok := chat["max_completion_tokens"]; ok {
 		if _, present := chat["max_tokens"]; !present {
 			chat["max_tokens"] = limit
@@ -208,10 +208,20 @@ func normalizeChat(chat map[string]any, model workbuddyModel) bool {
 	if !ok || len(messages) == 0 {
 		return changed
 	}
+	key := strings.ToLower(model.Key)
+	needsCallText := key == "kimi-k3.1-pro" || strings.HasPrefix(key, "kimi-k3.1-pro-")
 	for _, raw := range messages {
-		if m, ok := raw.(map[string]any); ok && m["role"] == "developer" {
+		m, _ := raw.(map[string]any)
+		if m["role"] == "developer" {
 			m["role"] = "system"
 			changed = true
+		}
+		if needsCallText && m["role"] == "assistant" {
+			calls, _ := m["tool_calls"].([]any)
+			if len(calls) > 0 && (m["content"] == nil || m["content"] == "") {
+				m["content"] = " "
+				changed = true
+			}
 		}
 	}
 	messages, reworded := unflag(messages)
@@ -235,6 +245,39 @@ func normalizeChat(chat map[string]any, model workbuddyModel) bool {
 		}
 	}
 	return changed
+}
+
+// WorkBuddy chat expects a string, including for a named function. A
+// disabled tool set must not become an implicit automatic choice.
+func normalizeToolChoice(chat map[string]any) bool {
+	choice, ok := chat["tool_choice"].(map[string]any)
+	name, _ := chat["tool_choice"].(string)
+	if ok {
+		name, _ = choice["type"].(string)
+		switch name {
+		case "none", "auto", "required":
+		case "function":
+			fn, _ := choice["function"].(map[string]any)
+			name, _ = fn["name"].(string)
+			if name == "" {
+				return false
+			}
+			chat["tool_choice"] = name
+			return true
+		default:
+			return false
+		}
+	}
+	if name == "none" {
+		delete(chat, "tool_choice")
+		delete(chat, "tools")
+		delete(chat, "functions")
+		return true
+	}
+	if ok {
+		chat["tool_choice"] = name
+	}
+	return ok
 }
 
 func numberOf(v any) float64 {
