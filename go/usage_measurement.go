@@ -11,33 +11,15 @@ type usageMeasurement struct {
 	Unit  string   `json:"unit,omitempty"`
 }
 
-type workBuddyUsage struct {
-	Credit *float64 `json:"credit"`
-}
-
-func (u workBuddyUsage) credits() *float64 {
-	if u.Credit == nil || *u.Credit < 0 {
+// Optional usage must never invalidate a refusal in the same event.
+func reportedCredits(raw json.RawMessage) *float64 {
+	var u struct {
+		Credit *float64 `json:"credit"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &u) != nil || u.Credit == nil || *u.Credit < 0 {
 		return nil
 	}
 	return u.Credit
-}
-
-func readWorkBuddyCredits(usage json.RawMessage) *float64 {
-	var u workBuddyUsage
-	if json.Unmarshal(usage, &u) != nil {
-		return nil
-	}
-	return u.credits()
-}
-
-func streamWorkBuddyCredits(data []byte) *float64 {
-	var frame struct {
-		Usage workBuddyUsage `json:"usage"`
-	}
-	if json.Unmarshal(data, &frame) != nil {
-		return nil
-	}
-	return frame.Usage.credits()
 }
 
 func creditMeasurements(credits *float64) []usageMeasurement {

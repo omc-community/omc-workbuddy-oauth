@@ -419,10 +419,9 @@ Other behaviour worth knowing:
 - A streaming request is answered as soon as WorkBuddy's stream opens: the plugin
   spends at most two seconds looking for a refusal in the stream's first event, so a
   reasoning model's thinking is never spent before the client's headers go out.
-- The plugin does not retry a refusal in place. It answers with the mapped status so
-  CPA can decide whether another credential should carry the request.
-- A refusal that arrives inside an `OK` stream keeps its real status: streaming
-  requests read up to the first answer event before any chunk reaches the client.
+- Refusals are checked before protocol translation. After output has begun, the
+  plugin closes the stream with structured error details rather than sending an
+  error as content. It cannot change an HTTP status already sent to the client.
 - A stream event is forwarded as a complete `data: <json>\n\n` SSE event without
   `[DONE]`. The host's deframer normalizes same-format streams while cross-format
   translators (such as OpenAI to Anthropic) parse the `data:` prefix directly, and
@@ -455,10 +454,10 @@ Other behaviour worth knowing:
 - **`WorkBuddy refused this client's identity (10085)`:** the claimed desktop version
   is too old for what the endpoint expects. Set `app_version` and `cli_version` to
   the build WorkBuddy's update feed currently ships.
-- **`WorkBuddy refused an agent identity line in this prompt (11128)`:** the client's
-  system prompt carries a line the plugin does not know how to reword yet. Report it
-  with the offending line, and use a client whose opening the plugin already knows in
-  the meantime.
+- **`11128`:** read the upstream message. A missing initial system message is a
+  request format error. For an unapproved channel, check that the client and
+  integration are authorized by WorkBuddy. Include the request ID, when available,
+  in a support report rather than sharing the prompt or credentials.
 - **`499` with `context canceled`:** the caller stopped waiting, not WorkBuddy. The
   plugin reports it as `499` / `client_closed`, and CPA does not count it against the
   credential. Up to 0.1.2 a **streaming** request could earn this on its own: the

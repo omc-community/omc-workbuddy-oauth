@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -43,9 +41,7 @@ func acquire(id string) func() {
 
 type requestPlan struct {
 	HTTP       pluginapi.HTTPRequest
-	Chat       map[string]any
-	Messages   []any
-	Model      workbuddyModel
+	Model      string
 	Credential credential
 }
 
@@ -94,13 +90,17 @@ func prepareRequest(req pluginapi.ExecutorRequest, sender httpSender) (requestPl
 	messages, _ := chat["messages"].([]any)
 	attend(headers, messages, sessionOf(req.Headers), c)
 	headers.Set("Content-Type", "application/json")
-	return requestPlan{
-		HTTP:       pluginapi.HTTPRequest{Method: "POST", URL: spec.Endpoint + chatPath, Headers: headers, Body: body},
-		Chat:       chat,
-		Messages:   messages,
-		Model:      m,
-		Credential: c,
-	}, nil
+	plan.HTTP = pluginapi.HTTPRequest{Method: "POST", URL: spec.Endpoint + chatPath, Headers: headers, Body: body}
+	plan.Model = m.Key
+	plan.Credential = c
+	return plan, nil
+}
+
+func (plan requestPlan) response(status int, headers http.Header) upstreamResponse {
+	return upstreamResponse{
+		credential: plan.Credential, model: plan.Model,
+		status: status, headers: headers,
+	}
 }
 
 type executorResponse struct {
@@ -121,20 +121,13 @@ func execute(req pluginapi.ExecutorRequest, sender httpSender) (executorResponse
 	if err != nil {
 		return executorResponse{}, transportFailure(err)
 	}
+	reply := plan.response(resp.StatusCode, resp.Headers)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return executorResponse{}, classifyUpstream(plan.Credential, resp.StatusCode, resp.Headers, resp.Body)
+		return executorResponse{}, reply.httpFailure(resp.Body)
 	}
-	if !bytes.Contains(resp.Body, []byte("data:")) {
-		// A 200 that is not an event stream is WorkBuddy refusing in JSON.
-		return executorResponse{}, classifyUpstream(plan.Credential, http.StatusBadGateway, resp.Headers, resp.Body)
-	}
-	payload, credits, err := aggregateStream(resp.Body, plan.Model.Key)
+	payload, credits, err := reply.aggregateStream(resp.Body)
 	if err != nil {
-		var refusal *streamRefusal
-		if errors.As(err, &refusal) {
-			return executorResponse{}, classifyUpstream(plan.Credential, 0, nil, refusal.Data)
-		}
-		return executorResponse{}, pluginabi.NewError("upstream_error", err.Error(), 502)
+		return executorResponse{}, err
 	}
 	return executorResponse{
 		ExecutorResponse: pluginapi.ExecutorResponse{
@@ -142,7 +135,7 @@ func execute(req pluginapi.ExecutorRequest, sender httpSender) (executorResponse
 			Headers: http.Header{"Content-Type": {"application/json"}},
 			Metadata: map[string]any{
 				"upstream_host":  plan.Credential.Site,
-				"upstream_model": plan.Model.Key,
+				"upstream_model": plan.Model,
 			},
 		},
 		UsageMeasurements: creditMeasurements(credits),
@@ -209,7 +202,7 @@ func readWholeStream(id string) ([]byte, error) {
 	defer closeHostStream(id)
 	var out []byte
 	for {
-		r, err := readHostStream(id)
+		r, err := readStreamChunk(id)
 		if err != nil {
 			return nil, err
 		}
@@ -246,14 +239,12 @@ func openUpstreamStream(plan requestPlan, callbackID string) (hostStreamResponse
 // prefix, while same-format OpenAI streams pass through the host's SSE
 // deframer. An event with no data (a comment, a keep-alive) is not forwarded.
 type streamPump struct {
-	done       bool
-	source     string
-	target     string
-	buffer     sseBuffer
-	credential credential
-	// headers are the response headers the stream opened with. A refusal inside
-	// the stream has no headers of its own, so this is where its retry window is.
-	headers http.Header
+	source, target string
+	buffer         sseBuffer
+	reply          upstreamResponse
+	done           bool
+	seenEvent      bool
+	jsonBody       []byte
 }
 
 // firstFrameWindow is how long a streaming request waits for WorkBuddy's first
@@ -268,12 +259,34 @@ var firstFrameWindow = 2 * time.Second
 func (p *streamPump) read() ([]sseFrame, error) {
 	chunk, err := readStreamChunk(p.source)
 	if err != nil {
-		return nil, err
+		return nil, transportFailure(err)
+	}
+	p.done = chunk.Done
+	// Some 200 refusals carry a JSON body despite missing or SSE headers.
+	// Keep only a JSON candidate, never a second copy of a normal stream.
+	if !p.seenEvent && len(p.buffer.buf) == 0 {
+		trimmed := bytes.TrimSpace(chunk.Payload)
+		if len(trimmed) == 0 && !p.done && p.jsonBody == nil {
+			return nil, nil
+		}
+		if p.jsonBody != nil || bytes.HasPrefix(trimmed, []byte("{")) {
+			if len(p.jsonBody)+len(chunk.Payload) > 1<<20 {
+				return nil, pluginabi.NewError("upstream_error", "WorkBuddy error body too large", http.StatusBadGateway)
+			}
+			p.jsonBody = append(p.jsonBody, chunk.Payload...)
+			if p.done {
+				return nil, p.reply.httpFailure(p.jsonBody)
+			}
+			return nil, nil
+		}
 	}
 	frames := p.buffer.push(chunk.Payload)
-	p.done = chunk.Done
 	if p.done {
 		frames = append(frames, p.buffer.flush()...)
+	}
+	p.seenEvent = p.seenEvent || len(frames) > 0
+	if p.done && !p.seenEvent {
+		return nil, pluginabi.NewError("upstream_error", "WorkBuddy ended without an answer", http.StatusBadGateway)
 	}
 	return frames, nil
 }
@@ -283,14 +296,14 @@ func (p *streamPump) first() ([]sseFrame, error) {
 	for attempt := 0; attempt < 8 && !p.done; attempt++ {
 		frames, err := p.read()
 		if err != nil {
-			return nil, transportFailure(err)
+			return nil, err
 		}
 		if len(frames) == 0 {
 			continue
 		}
 		for _, frame := range frames {
-			if err := refusalOf(frame.Data); err != nil {
-				return nil, classifyUpstream(p.credential, refusalStatus(err), p.headers, frame.Data)
+			if frame.refusal != nil {
+				return nil, p.reply.classify(*frame.refusal)
 			}
 		}
 		return frames, nil
@@ -298,16 +311,14 @@ func (p *streamPump) first() ([]sseFrame, error) {
 	return nil, nil
 }
 
-// deliver forwards complete events as framed SSE events, and reports false
-// when the client's stream is gone.
 func (p *streamPump) deliver(frames []sseFrame) bool {
 	for _, frame := range frames {
-		if isDone(frame.Data) || len(bytes.TrimSpace(frame.Data)) == 0 {
-			continue
+		if frame.refusal != nil {
+			err := p.reply.classify(*frame.refusal)
+			closeHostStreamWith(p.target, err.Error(), err)
+			return false
 		}
-		// Report with the original event, before CPA translates the stream or
-		// publishes its usage record. The client-facing payload stays unchanged.
-		if emitStreamFrame(p.target, framedEvent(frame), creditMeasurements(streamWorkBuddyCredits(frame.Data))) != nil {
+		if emitStreamFrame(p.target, framedEvent(frame.Data), creditMeasurements(frame.credits)) != nil {
 			closeStream(p.target, "client stream closed")
 			return false
 		}
@@ -318,10 +329,10 @@ func (p *streamPump) deliver(frames []sseFrame) bool {
 // framedEvent formats one upstream event as a single blank-line-terminated SSE
 // data event so both cross-format translators and the host's same-format SSE
 // deframer accept it.
-func framedEvent(frame sseFrame) []byte {
-	out := make([]byte, 0, len(frame.Data)+8)
+func framedEvent(data []byte) []byte {
+	out := make([]byte, 0, len(data)+8)
 	out = append(out, "data: "...)
-	out = append(out, frame.Data...)
+	out = append(out, data...)
 	return append(out, '\n', '\n')
 }
 
@@ -329,7 +340,7 @@ func (p *streamPump) run() {
 	for !p.done {
 		frames, err := p.read()
 		if err != nil {
-			closeHostStreamWith(p.target, streamFailureMessage(err), transportFailure(err))
+			closeHostStreamWith(p.target, err.Error(), err)
 			return
 		}
 		if !p.deliver(frames) {
@@ -360,6 +371,7 @@ func executeStream(req pluginapi.ExecutorRequest, callbackID, streamID string, s
 		release()
 		return nil, pluginabi.NewError("transport_error", "WorkBuddy upstream stream unavailable", 503)
 	}
+	reply := plan.response(response.StatusCode, response.Headers)
 	contentType := strings.ToLower(response.Headers.Get("Content-Type"))
 	if response.StatusCode < 200 || response.StatusCode >= 300 || strings.Contains(contentType, "application/json") {
 		raw, readErr := readWholeStream(response.StreamID)
@@ -367,13 +379,13 @@ func executeStream(req pluginapi.ExecutorRequest, callbackID, streamID string, s
 		if readErr != nil {
 			return nil, pluginabi.NewError("transport_error", "WorkBuddy upstream stream failed", 503)
 		}
-		return nil, classifyUpstream(plan.Credential, response.StatusCode, response.Headers, raw)
+		return nil, reply.httpFailure(raw)
 	}
 	// Answer the client as soon as the stream is open. Reading until the answer
 	// starts would keep the client waiting through a reasoning model's thinking,
 	// and a refusal WorkBuddy writes as the stream's first event is still caught
 	// inside firstFrameWindow.
-	pump := &streamPump{source: response.StreamID, target: streamID, credential: plan.Credential, headers: response.Headers}
+	pump := &streamPump{source: response.StreamID, target: streamID, reply: reply}
 	started := make(chan bool, 1)
 	ready := make(chan error, 1)
 	go func() {
@@ -412,229 +424,8 @@ func executeStream(req pluginapi.ExecutorRequest, callbackID, streamID string, s
 	return map[string]any{"headers": http.Header{"Content-Type": {"text/event-stream"}}}, nil
 }
 
-// streamFailureMessage says why a stream stopped, for the client's error frame.
-func streamFailureMessage(err error) string {
-	var e *pluginabi.Error
-	if errors.As(transportFailure(err), &e) && e.HTTPStatus == 499 {
-		return "the caller closed the request"
-	}
-	return "WorkBuddy stream failed"
-}
-
 // countTokens is not supported: WorkBuddy documents no token-count endpoint, and
 // a guess would misbill clients that trust it.
 func countTokens() (pluginapi.ExecutorResponse, error) {
 	return pluginapi.ExecutorResponse{}, pluginabi.NewError("not_supported", "WorkBuddy does not provide a verified token-count endpoint", http.StatusNotImplemented)
-}
-
-// upstreamMessage reads WorkBuddy's refusal text from either shape it sends: its
-// own {code, msg} envelope, or an OpenAI-style {error: {message}}.
-func upstreamMessage(status int, body []byte) (code, message string) {
-	env, _ := parseEnvelope(body)
-	code = env.code()
-	message = env.message()
-	if message != "" {
-		return code, message
-	}
-	var openai struct {
-		Error *struct {
-			Message string `json:"message"`
-			Code    any    `json:"code"`
-			Type    string `json:"type"`
-		} `json:"error"`
-	}
-	if json.Unmarshal(body, &openai) == nil && openai.Error != nil {
-		if strings.TrimSpace(openai.Error.Message) != "" {
-			message = strings.TrimSpace(openai.Error.Message)
-		}
-		switch v := openai.Error.Code.(type) {
-		case string:
-			code = v
-		case float64:
-			code = fmt.Sprintf("%.0f", v)
-		}
-		if code == "" {
-			code = openai.Error.Type
-		}
-		return code, message
-	}
-	text := strings.TrimSpace(string(body))
-	if len(text) > 400 {
-		text = text[:400]
-	}
-	return "", text
-}
-
-// resetInstant is the moment a frequency limit says the allowance comes back.
-// WorkBuddy writes it as a wall clock carrying its own offset, in either
-// language: "your usage will reset at 2026-11-02 19:17:02 UTC+8" or
-// "2026-11-09 21:01:11 UTC+8 重置". A wall clock without an offset is not read at
-// all: the same digits mean sixteen different instants, and guessing one would
-// rest a model for hours the account never asked for.
-var resetInstant = regexp.MustCompile(`(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})\s*(?:UTC|GMT)\s*([+-])(\d{1,2})(?::?(\d{2}))?`)
-
-// maxResetHint bounds what a message can ask for. WorkBuddy's windows run to a
-// plan cycle, so a limit can legitimately sit weeks out; anything past a month
-// is a misread date, and resting a model that long on a misread costs requests.
-const maxResetHint = 31 * 24 * time.Hour
-
-// retryHint is how long a limit still runs, in whole seconds, or 0 when nothing
-// says. A Retry-After WorkBuddy sends is machine-stated and wins; otherwise the
-// instant its message names is read.
-func retryHint(headers http.Header, message string, now time.Time) int {
-	if headers != nil {
-		if value := strings.TrimSpace(headers.Get("Retry-After")); value != "" {
-			if seconds, err := strconv.Atoi(value); err == nil {
-				if seconds > 0 {
-					return seconds
-				}
-				return 0
-			}
-			if at, err := http.ParseTime(value); err == nil {
-				wait := at.Sub(now)
-				if wait <= 0 {
-					return 0
-				}
-				if seconds := int(wait / time.Second); seconds > 0 {
-					return seconds
-				}
-				return 1
-			}
-		}
-	}
-	return resetHint(message, now)
-}
-
-// resetHint is how long a limit's message says it lasts, in whole seconds, or 0
-// when the message names no instant still ahead of now.
-//
-// The number is not cosmetic: CPA reads pluginabi.Error.RetryAfterSeconds as the
-// cooldown it applies (for a 429, to this model), and without it CPA falls back
-// to its own quota backoff, which starts at one second and climbs. A limit that
-// names its reset would then be retried long before the account is ready, and
-// the console could only show CPA's guess instead of WorkBuddy's own deadline.
-func resetHint(message string, now time.Time) int {
-	m := resetInstant.FindStringSubmatch(message)
-	if m == nil {
-		return 0
-	}
-	hours, err := strconv.Atoi(m[8])
-	if err != nil {
-		return 0
-	}
-	minutes := 0
-	if m[9] != "" {
-		if minutes, err = strconv.Atoi(m[9]); err != nil {
-			return 0
-		}
-	}
-	offset := time.Duration(hours)*time.Hour + time.Duration(minutes)*time.Minute
-	if m[7] == "-" {
-		offset = -offset
-	}
-	// ParseInLocation rejects a wall clock no zone can hold (month 13, minute
-	// 61), which keeps a stray digit string from becoming a deadline.
-	zone := time.FixedZone("", int(offset/time.Second))
-	wall := m[1] + "-" + m[2] + "-" + m[3] + " " + m[4] + ":" + m[5] + ":" + m[6]
-	at, err := time.ParseInLocation("2006-01-02 15:04:05", wall, zone)
-	if err != nil {
-		return 0
-	}
-	wait := at.Sub(now)
-	if wait <= 0 || wait > maxResetHint {
-		return 0
-	}
-	if seconds := int(wait / time.Second); seconds > 0 {
-		return seconds
-	}
-	return 1
-}
-
-// classifyUpstream maps a WorkBuddy refusal onto the status the client should see.
-// A lapsed sign-in must read as one so CPA can ask for a new one; a frequency
-// limit keeps 429, its message, and the reset instant that message names, which
-// CPA turns into the cooldown rather than guessing one.
-func classifyUpstream(c credential, status int, headers http.Header, body []byte) error {
-	site, ok := siteFor(c.Site)
-	if !ok {
-		site = siteSpec{Name: "WorkBuddy"}
-	}
-	code, message := upstreamMessage(status, body)
-	if message == "" {
-		message = http.StatusText(status)
-	}
-	if code != "" {
-		switch code {
-		case "10085":
-			message = "WorkBuddy refused this client's identity (10085): " + message
-		case "11128":
-			message = "WorkBuddy refused an agent identity line in this prompt (11128): " + message
-		}
-	}
-	// A plan that does not include a model says nothing about the request: the
-	// model is hidden from this account's list, and the credential stays healthy.
-	// The code is the contract, not the words: CPA reads "unknown_model" as this
-	// credential not having the model, so the request falls through to another
-	// credential or provider. A code it does not know would end the request.
-	if model, plan, ok := refusedModel(message); ok {
-		denyModel(c, model, plan)
-		who := ""
-		if plan != "" {
-			who = " (" + plan + ")"
-		}
-		return pluginabi.NewError("unknown_model",
-			fmt.Sprintf("%s: %s is not available for your plan%s; the model is hidden from this credential's list", site.Name, model, who),
-			http.StatusBadRequest)
-	}
-	// The codes are more specific than the status: a refusal carried inside an OK
-	// stream has no status at all, and an unapproved-channel refusal is 403
-	// whatever the transport said.
-	effective := status
-	switch code {
-	case "11128", "11153", "11158":
-		effective = http.StatusForbidden
-	case "14018":
-		effective = http.StatusTooManyRequests
-	case "10085":
-		effective = http.StatusBadRequest
-	}
-	if effective == 0 {
-		effective = http.StatusBadGateway
-	}
-	switch {
-	case effective == http.StatusUnauthorized:
-		return pluginabi.NewError("reauth_required", site.Name+" sign-in has expired; sign in again", http.StatusUnauthorized)
-	case effective == http.StatusPaymentRequired:
-		return pluginabi.NewError("payment_required", site.Name+": credits are spent: "+message, effective)
-	case effective == http.StatusForbidden:
-		return pluginabi.NewError("forbidden", site.Name+": "+message, effective)
-	case effective == http.StatusTooManyRequests:
-		// WorkBuddy's 14018 names an instant for this model and tells the user to
-		// switch models, so the refusal stays model-scoped: marking the whole
-		// credential would cool models the allowance still covers.
-		err := pluginabi.NewError("rate_limited", site.Name+" is limiting this model: "+message, effective)
-		err.RetryAfterSeconds = retryHint(headers, message, time.Now())
-		return err
-	case effective >= 500:
-		return pluginabi.NewError("upstream_error", site.Name+" upstream failed: "+message, http.StatusBadGateway)
-	case effective == http.StatusNotFound:
-		return pluginabi.NewError("not_found", site.Name+": "+message, effective)
-	case effective >= 300 && effective < 500:
-		if strings.Contains(strings.ToLower(message), "prompt is too long") {
-			message = "the prompt is longer than this model takes: " + message
-		}
-		return pluginabi.NewError("invalid_request", site.Name+": "+message, effective)
-	default:
-		return pluginabi.NewError("upstream_error", site.Name+": "+message, http.StatusBadGateway)
-	}
-}
-
-// refusalStatus is the status a refusal inside a stream stands for: its own when
-// it answered with one, else none, so the code decides.
-func refusalStatus(err error) int {
-	var refusal *wbError
-	if errors.As(err, &refusal) {
-		return refusal.Status
-	}
-	return 0
 }

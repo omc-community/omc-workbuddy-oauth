@@ -4,14 +4,17 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
+
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 )
 
-// sseFrame is one complete server-sent event: the bytes as WorkBuddy sent them,
-// and its data payload on its own.
+// sseFrame holds the joined data lines of one complete event.
 type sseFrame struct {
-	Raw  []byte
-	Data []byte
+	Data    []byte
+	credits *float64
+	refusal *chunkMetadata
 }
 
 // sseBuffer collects a byte stream and cuts it into complete events, so a chunk
@@ -73,11 +76,21 @@ func frameOf(raw []byte) (sseFrame, bool) {
 	if len(data) == 0 {
 		return sseFrame{}, false
 	}
-	return sseFrame{Raw: append([]byte(nil), raw...), Data: bytes.Join(data, []byte("\n"))}, true
+	payload := bytes.Join(data, []byte("\n"))
+	if trimmed := bytes.TrimSpace(payload); len(trimmed) == 0 || bytes.Equal(trimmed, []byte("[DONE]")) {
+		return sseFrame{}, false
+	}
+	frame := sseFrame{Data: payload}
+	var meta chunkMetadata
+	var mismatch *json.UnmarshalTypeError
+	if err := json.Unmarshal(payload, &meta); err == nil || errors.As(err, &mismatch) {
+		frame.credits = reportedCredits(meta.Usage)
+		if meta.refused() || (meta.Error != nil && meta.hasError()) {
+			frame.refusal = &meta
+		}
+	}
+	return frame, true
 }
-
-// isDone reports the end marker of an event stream.
-func isDone(data []byte) bool { return strings.TrimSpace(string(data)) == "[DONE]" }
 
 // toolAcc is one tool call being assembled across chunks.
 type toolAcc struct {
@@ -101,7 +114,6 @@ type completionBuilder struct {
 	order     []int
 	finish    string
 	usage     json.RawMessage
-	credits   *float64
 	answered  bool
 }
 
@@ -151,46 +163,10 @@ type streamChunk struct {
 	Usage json.RawMessage `json:"usage"`
 }
 
-// chunkError is a refusal carried inside an OK stream, or a plain error body.
-type chunkError struct {
-	Error *struct {
-		Message string `json:"message"`
-		Type    string `json:"type"`
-		Code    any    `json:"code"`
-	} `json:"error"`
-	Code    json.RawMessage `json:"code"`
-	Message *string         `json:"msg"`
-}
-
-// refusalOf reports the refusal a stream event carries, if any. A chunk with a
-// choice is an answer, not a refusal.
-func refusalOf(data []byte) error {
-	var c chunkError
-	if json.Unmarshal(data, &c) != nil {
-		return nil
-	}
-	env := apiEnvelope{Code: c.Code, Msg: c.Message}
-	if c.Error != nil && strings.TrimSpace(c.Error.Message) != "" {
-		return &wbError{Status: 0, Code: env.code(), Message: strings.TrimSpace(c.Error.Message)}
-	}
-	if env.refused() {
-		return &wbError{Status: 0, Code: env.code(), Message: env.message()}
-	}
-	return nil
-}
-
-// feed adds one event's payload. A refusal is returned as an error and ends the
-// answer; the partial text stays for the caller to decide on.
-func (b *completionBuilder) feed(data []byte) error {
-	if isDone(data) {
-		return nil
-	}
-	if err := refusalOf(data); err != nil {
-		return err
-	}
+func (b *completionBuilder) feed(data []byte) {
 	var chunk streamChunk
 	if json.Unmarshal(data, &chunk) != nil {
-		return nil
+		return
 	}
 	if chunk.ID != "" {
 		b.id = chunk.ID
@@ -203,9 +179,6 @@ func (b *completionBuilder) feed(data []byte) error {
 	}
 	if len(chunk.Usage) > 0 && string(chunk.Usage) != "null" {
 		b.usage = append(json.RawMessage(nil), chunk.Usage...)
-		if credits := readWorkBuddyCredits(chunk.Usage); credits != nil {
-			b.credits = credits
-		}
 	}
 	for _, choice := range chunk.Choices {
 		if choice.Index != 0 {
@@ -258,7 +231,6 @@ func (b *completionBuilder) feed(data []byte) error {
 			b.finish = choice.FinishReason
 		}
 	}
-	return nil
 }
 
 // contentText reads a chunk's content: a string, or the text of a content array.
@@ -282,10 +254,6 @@ func contentText(raw json.RawMessage) string {
 	}
 	return ""
 }
-
-// saidSomething reports an answer worth returning to a client that asked for one
-// answer: text, thinking or a tool call.
-func (b *completionBuilder) saidSomething() bool { return b.answered }
 
 // toolCalls is the assembled tool calls, in the order they first appeared.
 func (b *completionBuilder) toolCalls() []map[string]any {
@@ -367,25 +335,28 @@ func (b *completionBuilder) completion() ([]byte, error) {
 	return json.Marshal(out)
 }
 
-// streamRefusal is a refusal carried inside an OK stream, kept with the frame it
-// arrived in so the caller can read WorkBuddy's own code from it.
-type streamRefusal struct {
-	Data []byte
-	Err  error
-}
-
-func (e *streamRefusal) Error() string { return e.Err.Error() }
-func (e *streamRefusal) Unwrap() error { return e.Err }
-
-// aggregateStream reads a whole chat stream and answers with one completion.
-func aggregateStream(body []byte, model string) ([]byte, *float64, error) {
+// Both success and refusal can arrive under HTTP 200. Only actual SSE data
+// lines count as events; a JSON error message can itself contain "data:".
+func (r upstreamResponse) aggregateStream(body []byte) ([]byte, *float64, error) {
 	var buf sseBuffer
-	builder := newCompletionBuilder(model)
-	for _, frame := range append(buf.push(body), buf.flush()...) {
-		if err := builder.feed(frame.Data); err != nil {
-			return nil, nil, &streamRefusal{Data: frame.Data, Err: err}
+	frames := append(buf.push(body), buf.flush()...)
+	if len(frames) == 0 && json.Valid(body) {
+		return nil, nil, r.httpFailure(body)
+	}
+	builder := newCompletionBuilder(r.model)
+	var credits *float64
+	for _, frame := range frames {
+		if frame.refusal != nil {
+			return nil, nil, r.classify(*frame.refusal)
 		}
+		if frame.credits != nil {
+			credits = frame.credits
+		}
+		builder.feed(frame.Data)
 	}
 	payload, err := builder.completion()
-	return payload, builder.credits, err
+	if err != nil {
+		return nil, nil, pluginabi.NewError("upstream_error", err.Error(), http.StatusBadGateway)
+	}
+	return payload, credits, nil
 }

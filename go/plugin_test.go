@@ -563,6 +563,53 @@ func TestExecuteMapsRefusals(t *testing.T) {
 	}
 }
 
+func TestExecutePreservesRefusalInOKResponse(t *testing.T) {
+	resetPluginState()
+	const refusal = `{"error":{"data":{"code":11128,"msg":"invalid data: channel refused","requestId":"trace-123"}}}`
+	for _, raw := range []string{refusal, "data: " + refusal + "\n\n"} {
+		sender := &fakeSender{reply: func(req pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
+			if strings.HasSuffix(req.URL, "/v3/config") {
+				return jsonReply(200, `{"code":0,"data":{"agents":[{"name":"cli","models":["glm-5.3"]}],"models":[{"id":"glm-5.3"}]}}`), nil
+			}
+			return jsonReply(200, raw), nil
+		}}
+		_, err := execute(pluginapi.ExecutorRequest{Model: "glm-5.3", Payload: []byte(`{"messages":[{"role":"user","content":"hi"}]}`), StorageJSON: testCredential(siteWorkBuddy)}, sender)
+		var detail *pluginabi.Error
+		if !errors.As(err, &detail) || detail.Code != "forbidden" || !strings.Contains(detail.Message, "upstream HTTP 200") || !strings.Contains(detail.Message, "trace-123") {
+			t.Fatalf("unexpected refusal for %q: %#v", raw, err)
+		}
+	}
+}
+
+func TestEmptyStreamDoesNotExposeRawEvents(t *testing.T) {
+	reply := upstreamResponse{credential: testAccount(t), status: http.StatusOK}
+	_, _, err := reply.aggregateStream([]byte(": upstream comment\n\ndata: [DONE]\n\n"))
+	var detail *pluginabi.Error
+	if !errors.As(err, &detail) || detail.HTTPStatus != http.StatusBadGateway || strings.Contains(detail.Message, "upstream comment") || strings.Contains(detail.Message, "[DONE]") {
+		t.Fatalf("empty stream: %v", err)
+	}
+}
+
+func TestStreamRefusalAfterContentStopsDelivery(t *testing.T) {
+	var emitted int
+	var detail *pluginabi.Error
+	emitStreamFrame = func(string, []byte, []usageMeasurement) error { emitted++; return nil }
+	closeHostStreamWith = func(_, _ string, err error) { errors.As(err, &detail) }
+	defer func() {
+		emitStreamFrame = emitStreamChunk
+		closeHostStreamWith = closeStreamWithError
+	}()
+	pump := streamPump{reply: upstreamResponse{credential: testAccount(t), status: 200}}
+	frames := pump.buffer.push([]byte(`data: {"choices":[{"delta":{"content":"ok"}}]}
+
+data: {"code":11128,"msg":"Illegal API invocation from an unapproved channel","usage":{"credit":"0"}}
+
+`))
+	if pump.deliver(frames) || emitted != 1 || detail == nil || detail.Code != "forbidden" {
+		t.Fatalf("emitted %d frames, detail = %#v", emitted, detail)
+	}
+}
+
 func TestExecuteRejectsUnknownModels(t *testing.T) {
 	resetPluginState()
 	sender := &fakeSender{reply: func(pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
@@ -715,6 +762,34 @@ func TestExecuteStreamFramesTailAndPrefixedEvents(t *testing.T) {
 	}
 	if got, err := json.Marshal(emittedMeasurements); err != nil || string(got) != `[null,[{"name":"credits","value":0,"unit":"credits"}]]` {
 		t.Fatalf("measurements by frame = %s (err %v)", got, err)
+	}
+}
+
+func TestStreamWithoutSSEEvents(t *testing.T) {
+	old := readStreamChunk
+	defer func() { readStreamChunk = old }()
+	for _, tc := range []struct {
+		body   string
+		status int
+	}{
+		{`{"code":11128,"msg":"channel refused"}`, 403},
+		{"  {\n\n\"code\":11128,\"msg\":\"data: refused\"}\n\n", 403},
+		{": heartbeat\n\ndata: [DONE]\n\n", 502},
+		{"", 502},
+	} {
+		left := tc.body
+		readStreamChunk = func(string) (hostReadResponse, error) {
+			n := min(7, len(left))
+			part := left[:n]
+			left = left[n:]
+			return hostReadResponse{Payload: []byte(part), Done: left == ""}, nil
+		}
+		p := streamPump{reply: upstreamResponse{credential: testAccount(t), status: 200}}
+		_, err := p.first()
+		var detail *pluginabi.Error
+		if !errors.As(err, &detail) || detail.HTTPStatus != tc.status || (tc.status == 403 && detail.Code != "forbidden") {
+			t.Errorf("%q: got %v, want %d", tc.body, err, tc.status)
+		}
 	}
 }
 

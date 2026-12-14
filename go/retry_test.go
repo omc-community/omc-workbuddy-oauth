@@ -88,7 +88,7 @@ func TestClassifyCarriesTheResetAsRetryAfter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = classifyUpstream(testAccount(t), http.StatusTooManyRequests, nil, body)
+	err = upstreamResponse{credential: testAccount(t), status: http.StatusTooManyRequests}.httpFailure(body)
 	var perr *pluginabi.Error
 	if !errors.As(err, &perr) || perr.Code != "rate_limited" || perr.HTTPStatus != http.StatusTooManyRequests {
 		t.Fatalf("err = %#v", err)
@@ -125,7 +125,7 @@ func TestClassifyLeavesAnUnstatedResetAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = classifyUpstream(testAccount(t), http.StatusTooManyRequests, nil, body)
+	err = upstreamResponse{credential: testAccount(t), status: http.StatusTooManyRequests}.httpFailure(body)
 	var perr *pluginabi.Error
 	if !errors.As(err, &perr) || perr.HTTPStatus != http.StatusTooManyRequests {
 		t.Fatalf("err = %#v", err)
@@ -146,7 +146,7 @@ func TestFrequencyLimitStaysModelScoped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = classifyUpstream(testAccount(t), http.StatusTooManyRequests, nil, body)
+	err = upstreamResponse{credential: testAccount(t), status: http.StatusTooManyRequests}.httpFailure(body)
 	var perr *pluginabi.Error
 	if !errors.As(err, &perr) {
 		t.Fatalf("err = %#v", err)
