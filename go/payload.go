@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -389,7 +390,7 @@ func attend(headers http.Header, messages []any, session string, c credential) {
 		}
 	}
 	if users := userTexts(messages); len(users) > 0 && strings.TrimSpace(users[len(users)-1]) != "" && !hasHeader(headers, "X-Conversation-Request-ID") {
-		headers.Set("X-Conversation-Request-ID", idFor("turn", "account:"+who, users[len(users)-1]))
+		headers.Set("X-Conversation-Request-ID", idFor("turn", "account:"+who, headers.Get("X-Conversation-ID"), strconv.Itoa(len(users)), users[len(users)-1]))
 	}
 	if !hasHeader(headers, "X-Conversation-Request-ID") {
 		headers.Set("X-Conversation-Request-ID", randomID())

@@ -293,7 +293,8 @@ own desktop sends:
 
 The ids are derived from the chat, never from a random value per request: the
 conversation's from the client's session id (CPA's `x-session-id`) or the first user
-message, the turn's from the last user message, and they are scoped to the account,
+message, the turn's from the conversation, user turn number and last user message.
+Both are scoped to the account,
 so one conversation does not carry one account's ids under another's user id. A
 header the caller already set is kept. A tool loop therefore stays one request in
 the account's usage detail, and the user's next message becomes the next request.

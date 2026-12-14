@@ -115,6 +115,22 @@ func TestNormalizeChatDropsEmptySystemWithoutDuplicatingTheTail(t *testing.T) {
 	}
 }
 
+func TestAttendSeparatesRepeatedTurnsAndSessions(t *testing.T) {
+	user := map[string]any{"role": "user", "content": "continue"}
+	turn := func(session string, messages ...any) string {
+		h := http.Header{}
+		attend(h, messages, session, credential{UID: "u"})
+		return h.Get("X-Conversation-Request-ID")
+	}
+	first := turn("a", user)
+	if first == turn("b", user) || first == turn("a", user, map[string]any{"role": "assistant", "content": "ok"}, user) {
+		t.Fatal("distinct sends shared a turn id")
+	}
+	if first != turn("a", user, map[string]any{"role": "tool", "content": "ok"}) {
+		t.Fatal("a tool result started a new turn")
+	}
+}
+
 func TestAttendKeepsOneSendOneTurn(t *testing.T) {
 	c := credential{UID: "u-1", EnterpriseID: "ent-1"}
 	messages := []any{
