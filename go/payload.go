@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,7 +11,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // defaultSystem is the system message WorkBuddy's own app gives a chat that
@@ -326,22 +326,26 @@ func userTexts(messages []any) []string {
 	return out
 }
 
-// idSalt makes the request ids unguessable: they are digests of what names a
-// conversation or a turn, and the salt says nothing of the words they were made
-// from. A new salt every process, as WorkBuddy's own ids are one run's own.
-var idSalt = func() string {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		return "workbuddy"
+// A host without a usable auth directory still gets private, process-local IDs.
+var fallbackIDKey = make([]byte, 32)
+
+func init() { rand.Read(fallbackIDKey) }
+
+func conversationKey() []byte {
+	key, err := loadStateKey(knownAuthDir())
+	if err != nil {
+		return fallbackIDKey
 	}
-	return hex.EncodeToString(b)
-}()
+	// Domain separation keeps the login key out of the ID hashing path.
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte("workbuddy/conversation-ids/v1"))
+	return mac.Sum(nil)
+}
 
 // idFor is the 32 hex digits WorkBuddy's own request ids are made of, derived
 // from the kind of id and what names it.
-func idFor(kind string, parts ...string) string {
-	h := sha256.New()
-	h.Write([]byte(idSalt))
+func idFor(key []byte, kind string, parts ...string) string {
+	h := hmac.New(sha256.New, key)
 	h.Write([]byte{'|'})
 	h.Write([]byte(kind))
 	h.Write([]byte{'|'})
@@ -354,21 +358,16 @@ func idFor(kind string, parts ...string) string {
 
 // randomID is a fresh 32-hex id, the shape WorkBuddy's message ids have.
 func randomID() string {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		// Unusable entropy still has to name a message: the digest of what this
-		// process knows and when it asked is unique enough for an id.
-		sum := sha256.Sum256([]byte(idSalt + "|" + time.Now().UTC().Format(time.RFC3339Nano)))
-		return hex.EncodeToString(sum[:])[:32]
-	}
-	return hex.EncodeToString(b)
+	var b [16]byte
+	rand.Read(b[:])
+	return hex.EncodeToString(b[:])
 }
 
 // scopeOf names the account a chat goes as. WorkBuddy's own client runs as one
 // account, so a conversation must not carry one account's ids under another's
 // user id.
 func scopeOf(c credential) string {
-	return c.UID + "|" + c.EnterpriseID
+	return c.Site + "|" + c.UID + "|" + c.EnterpriseID
 }
 
 // attend sets a chat's ids on its request headers: the message's, the turn's (one
@@ -378,19 +377,20 @@ func attend(headers http.Header, messages []any, session string, c credential) {
 	msg := randomID()
 	headers.Set("X-Conversation-Message-ID", msg)
 	headers.Set("X-Request-ID", msg)
+	key := conversationKey()
 	who := scopeOf(c)
+	users := userTexts(messages)
 	session = strings.TrimSpace(session)
-	if session != "" {
-		if session = session[:min(len(session), 128)]; !hasHeader(headers, "X-Conversation-ID") {
-			headers.Set("X-Conversation-ID", idFor("conversation", "account:"+who, session))
-		}
-	} else if users := userTexts(messages); len(users) > 0 && strings.TrimSpace(users[0]) != "" {
-		if !hasHeader(headers, "X-Conversation-ID") {
-			headers.Set("X-Conversation-ID", idFor("conversation", "account:"+who, users[0]))
+	if !hasHeader(headers, "X-Conversation-ID") {
+		if session != "" {
+			headers.Set("X-Conversation-ID", idFor(key, "conversation", "account:"+who, session))
+		} else if len(users) > 0 && strings.TrimSpace(users[0]) != "" {
+			headers.Set("X-Conversation-ID", idFor(key, "conversation", "account:"+who, users[0]))
 		}
 	}
-	if users := userTexts(messages); len(users) > 0 && strings.TrimSpace(users[len(users)-1]) != "" && !hasHeader(headers, "X-Conversation-Request-ID") {
-		headers.Set("X-Conversation-Request-ID", idFor("turn", "account:"+who, headers.Get("X-Conversation-ID"), strconv.Itoa(len(users)), users[len(users)-1]))
+	// Repeated user text starts a new turn; tool results alone do not.
+	if len(users) > 0 && strings.TrimSpace(users[len(users)-1]) != "" && !hasHeader(headers, "X-Conversation-Request-ID") {
+		headers.Set("X-Conversation-Request-ID", idFor(key, "turn", "account:"+who, headers.Get("X-Conversation-ID"), strconv.Itoa(len(users)), users[len(users)-1]))
 	}
 	if !hasHeader(headers, "X-Conversation-Request-ID") {
 		headers.Set("X-Conversation-Request-ID", randomID())

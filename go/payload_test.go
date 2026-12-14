@@ -215,3 +215,20 @@ func TestToolChoiceAndCallOnlyTurns(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionIDsSurviveRestart(t *testing.T) {
+	dir := t.TempDir()
+	useTestAuthDir(t, dir)
+	get := func(dir, site string) string {
+		setAuthDir(dir)
+		h := http.Header{}
+		attend(h, nil, "same session", credential{UID: "user", Site: site})
+		return h.Get("X-Conversation-ID")
+	}
+	a := get(dir, siteWorkBuddy)
+	other := get(t.TempDir(), siteWorkBuddy)
+	again := get(dir, siteWorkBuddy)
+	if a == "" || a != again || a == other || a == get(dir, siteWorkBuddyAI) {
+		t.Error("conversation IDs must be stable and isolated by install and site")
+	}
+}
