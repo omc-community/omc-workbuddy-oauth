@@ -409,7 +409,7 @@ func TestModelsComeFromTheProductConfig(t *testing.T) {
 	for _, m := range out.Models {
 		ids = append(ids, m.ID)
 	}
-	if strings.Join(ids, ",") != "glm-5.3,plain-1" {
+	if strings.Join(ids, ",") != "glm-5.3,claude-opus-5.5,plain-1" {
 		t.Fatalf("models = %v", ids)
 	}
 	glm := out.Models[0]
@@ -422,8 +422,8 @@ func TestModelsComeFromTheProductConfig(t *testing.T) {
 	if len(glm.SupportedInputModalities) != 2 {
 		t.Fatalf("glm modalities = %v", glm.SupportedInputModalities)
 	}
-	if len(out.Models[1].SupportedInputModalities) != 1 || out.Models[1].Thinking != nil {
-		t.Fatalf("plain = %+v", out.Models[1])
+	if len(out.Models[2].SupportedInputModalities) != 1 || out.Models[2].Thinking != nil {
+		t.Fatalf("plain = %+v", out.Models[2])
 	}
 }
 

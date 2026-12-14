@@ -82,6 +82,8 @@ func frameOf(raw []byte) (sseFrame, bool) {
 	}
 	frame := sseFrame{Data: payload}
 	var meta chunkMetadata
+	// Messages message_start carries an object-valued message. A type
+	// mismatch there must not discard independently decoded envelope fields.
 	var mismatch *json.UnmarshalTypeError
 	if err := json.Unmarshal(payload, &meta); err == nil || errors.As(err, &mismatch) {
 		frame.credits = reportedCredits(meta.Usage)
@@ -286,10 +288,13 @@ func (b *completionBuilder) toolCalls() []map[string]any {
 
 // completion is the one answer the chunks add up to.
 func (b *completionBuilder) completion() ([]byte, error) {
-	if !b.answered {
+	if !b.answered && b.finish != "content_filter" {
 		return nil, errors.New("WorkBuddy ended without an answer")
 	}
 	message := map[string]any{"role": "assistant"}
+	if !b.answered {
+		message["content"] = nil
+	}
 	role := b.role
 	if role == "" {
 		role = "assistant"
@@ -352,7 +357,9 @@ func (r upstreamResponse) aggregateStream(body []byte) ([]byte, *float64, error)
 		if frame.credits != nil {
 			credits = frame.credits
 		}
-		builder.feed(frame.Data)
+		for _, chunk := range r.bridge.chatChunks(frame) {
+			builder.feed(chunk)
+		}
 	}
 	payload, err := builder.completion()
 	if err != nil {

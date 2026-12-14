@@ -19,6 +19,7 @@ type upstreamResponse struct {
 	model      string
 	status     int
 	headers    http.Header
+	bridge     *messagesBridge
 }
 
 // A stream may carry a WorkBuddy envelope or an OpenAI-style refusal, even

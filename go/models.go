@@ -194,8 +194,7 @@ func textOnly(spec siteSpec, id string) bool {
 }
 
 // messagesOnly reports a model this build serves on Anthropic's Messages API
-// rather than chat: the China build's Claude models. The executor speaks chat
-// completions only, so those models are not advertised: a chat to one is refused.
+// rather than chat: the China build's Claude models.
 func messagesOnly(spec siteSpec, id string) bool {
 	return !spec.AI && strings.HasPrefix(strings.ToLower(strings.TrimSpace(id)), "claude-")
 }
@@ -334,27 +333,17 @@ func readListing(sender httpSender, c credential, spec siteSpec) ([]workbuddyMod
 	return usableModels(spec, raw)
 }
 
-// usableModels drops what this executor cannot serve: models the China build
-// serves only on Anthropic's Messages API, whose chat endpoint answers a refusal.
 func usableModels(spec siteSpec, body []byte) ([]workbuddyModel, error) {
 	models, err := parseConfig(body)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]workbuddyModel, 0, len(models))
-	for _, m := range models {
-		if messagesOnly(spec, m.Key) {
-			continue
+	for i := range models {
+		if textOnly(spec, models[i].Key) {
+			models[i].Images = false
 		}
-		if textOnly(spec, m.Key) {
-			m.Images = false
-		}
-		out = append(out, m)
 	}
-	if len(out) == 0 {
-		return nil, errors.New("WorkBuddy's product config lists no usable model")
-	}
-	return out, nil
+	return models, nil
 }
 
 // findModel looks a requested model up by key, case-insensitively. A miss

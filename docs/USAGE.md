@@ -249,10 +249,8 @@ caches it for ten minutes; a lookup that misses refreshes it once.
 - The international build's GLM models are advertised as text-only: WorkBuddy AI
   removes images from a chat to them and answers with a system reminder saying so,
   whatever its config claims. The China build's GLM models do read images.
-- The China build serves its Claude models on Anthropic's Messages API, not chat.
-  This executor speaks chat completions, so those models are not advertised: a chat
-  to one is refused by the build. Listing a model that cannot be served was the
-  worse answer.
+- The China build's `claude-` models are listed when the account catalogue offers
+  them and use `/v1/messages`. The international build uses chat for all models.
 - A failed read keeps the last good list for that account; with no cached list at
   all, the shipped fallback is used. The China build ships fifteen entries (Auto,
   Hy4 preview, Hy3, Hy3-X, DeepSeek, GLM, MiniMax and Kimi tiers); the international
@@ -278,8 +276,12 @@ translates Claude Messages, Responses and Gemini clients to OpenAI for this exec
 
 ## Execution details
 
-Every chat is sent to `<api host>/v2/chat/completions` with the headers WorkBuddy's
-own desktop sends:
+The default upstream route is `<api host>/v2/chat/completions`. For the China
+build's Claude models, the plugin uses CPA's built-in translator to send Messages
+and convert the response events back to chat chunks. This is a protocol bridge,
+not a lossless pass-through of client-specific thinking signatures.
+
+The chat request carries the following headers:
 
 - `Authorization`, `X-User-Id`, `X-Domain`, `X-Product: SaaS`, `X-IDE-Type: WorkBuddy`,
   and `X-Enterprise-Id`/`X-Tenant-Id` for an enterprise account;
@@ -456,9 +458,9 @@ Other behaviour worth knowing:
 - **No models appear:** the config read failed and the shipped fallback took over, or
   the credential is not active. Check CPA logs for `model_error` and the credential
   status.
-- **`unknown WorkBuddy model`:** the requested key is not in the account's list, or it
-  is one of the China build's Claude models, which this executor does not serve. List
-  the models from the panel and use the lowercase ID it shows.
+- **`unknown WorkBuddy model`:** check the account's current model list and use
+  the lowercase ID shown there. Exclusions, plan denials and offline models also
+  apply to cached and fallback models.
 - **`WorkBuddy refused this client's identity (10085)`:** the claimed desktop version
   is too old for what the endpoint expects. Set `app_version` and `cli_version` to
   the build WorkBuddy's update feed currently ships.

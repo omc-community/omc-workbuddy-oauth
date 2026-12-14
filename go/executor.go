@@ -41,6 +41,7 @@ func acquire(id string) func() {
 
 type requestPlan struct {
 	HTTP       pluginapi.HTTPRequest
+	bridge     *messagesBridge
 	Model      string
 	Credential credential
 }
@@ -68,29 +69,42 @@ func prepareRequest(req pluginapi.ExecutorRequest, sender httpSender) (requestPl
 	if !ok {
 		return plan, pluginabi.NewError("unknown_model", fmt.Sprintf("unknown WorkBuddy model %q", model), 400)
 	}
-	normalizeChat(chat, m)
-	// WorkBuddy refuses a chat it cannot stream, so every request is streamed
-	// upstream; ask for the usage chunk on every stream so both buffered
-	// aggregation and the host's streaming translators and usage accounting see it.
-	chat["stream"] = true
-	options, _ := chat["stream_options"].(map[string]any)
-	if options == nil {
-		options = map[string]any{}
-	}
-	options["include_usage"] = true
-	chat["stream_options"] = options
-	chat["model"] = m.Key
-	body, err := json.Marshal(chat)
-	if err != nil {
-		return plan, pluginabi.NewError("invalid_request", "invalid chat completion request", 400)
-	}
 	headers := http.Header{}
 	signHeaders(spec, c, headers)
 	chatHeaders(spec, headers)
+	path := chatPath
+	var body []byte
+	if messagesOnly(spec, m.Key) {
+		path = "/v1/messages"
+		headers.Set("Anthropic-Version", "2023-06-01")
+		headers.Set("Accept", "text/event-stream")
+		body, err = messagesRequest(m.Key, req.Payload)
+		if err != nil {
+			return plan, err
+		}
+		plan.bridge = &messagesBridge{model: m.Key, original: req.Payload, translated: body}
+	} else {
+		normalizeChat(chat, m)
+		// WorkBuddy refuses a chat it cannot stream, so every request is streamed
+		// upstream; ask for the usage chunk on every stream so both buffered
+		// aggregation and the host's streaming translators and usage accounting see it.
+		chat["stream"] = true
+		options, _ := chat["stream_options"].(map[string]any)
+		if options == nil {
+			options = map[string]any{}
+		}
+		options["include_usage"] = true
+		chat["stream_options"] = options
+		chat["model"] = m.Key
+		body, err = json.Marshal(chat)
+		if err != nil {
+			return plan, pluginabi.NewError("invalid_request", "invalid chat completion request", 400)
+		}
+	}
 	messages, _ := chat["messages"].([]any)
 	attend(headers, messages, sessionOf(req.Headers), c)
 	headers.Set("Content-Type", "application/json")
-	plan.HTTP = pluginapi.HTTPRequest{Method: "POST", URL: spec.Endpoint + chatPath, Headers: headers, Body: body}
+	plan.HTTP = pluginapi.HTTPRequest{Method: "POST", URL: spec.Endpoint + path, Headers: headers, Body: body}
 	plan.Model = m.Key
 	plan.Credential = c
 	return plan, nil
@@ -98,7 +112,7 @@ func prepareRequest(req pluginapi.ExecutorRequest, sender httpSender) (requestPl
 
 func (plan requestPlan) response(status int, headers http.Header) upstreamResponse {
 	return upstreamResponse{
-		credential: plan.Credential, model: plan.Model,
+		credential: plan.Credential, model: plan.Model, bridge: plan.bridge,
 		status: status, headers: headers,
 	}
 }
@@ -318,7 +332,18 @@ func (p *streamPump) deliver(frames []sseFrame) bool {
 			closeHostStreamWith(p.target, err.Error(), err)
 			return false
 		}
-		if emitStreamFrame(p.target, framedEvent(frame.Data), creditMeasurements(frame.credits)) != nil {
+		// Credit belongs to the upstream event, not each translated chunk.
+		measurements := creditMeasurements(frame.credits)
+		for _, chunk := range p.reply.bridge.chatChunks(frame) {
+			if emitStreamFrame(p.target, framedEvent(chunk), measurements) != nil {
+				closeStream(p.target, "client stream closed")
+				return false
+			}
+			measurements = nil
+		}
+		// CPA accepts measurement-only chunks. A usage event may be the
+		// last event and produce no translated client payload.
+		if len(measurements) > 0 && emitStreamFrame(p.target, nil, measurements) != nil {
 			closeStream(p.target, "client stream closed")
 			return false
 		}
