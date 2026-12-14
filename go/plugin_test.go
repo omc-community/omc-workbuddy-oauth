@@ -58,6 +58,17 @@ func testCredential(site string) []byte {
 	return raw
 }
 
+func useTestAuthDir(t *testing.T, dir string) {
+	t.Helper()
+	old := knownAuthDir()
+	setAuthDir(dir)
+	t.Cleanup(func() {
+		authDirState.Lock()
+		authDirState.dir = old
+		authDirState.Unlock()
+	})
+}
+
 // resetPluginState clears the caches one test's fixture would otherwise leak into
 // the next.
 func resetPluginState() {
@@ -775,8 +786,7 @@ func TestAnExcludeEntryThatIsNotAModelIdIsRefused(t *testing.T) {
 func TestARefusalOutlivesTheProcess(t *testing.T) {
 	resetPluginState()
 	dir := t.TempDir()
-	setAuthDir(dir)
-	defer setAuthDir("")
+	useTestAuthDir(t, dir)
 	one := credential{Site: siteWorkBuddyAI, UID: "user-1"}
 	denyModel(one, "gpt-6-luna", "personal_free_user")
 	if !modelDenied(one, "gpt-6-luna") {
