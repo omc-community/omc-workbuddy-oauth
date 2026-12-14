@@ -226,7 +226,9 @@ Refresh spends `POST /v2/plugin/auth/token/refresh` with the refresh token in
 `X-Refresh-Token`, `X-Auth-Refresh-Source: plugin`, the account's `X-Domain` and its
 enterprise headers. Concurrent refreshes for one credential share one exchange, so a
 rotating token is never spent twice. The plugin asks CPA to renew about five minutes
-before the access token ends. A refresh refused with `401` or `403` means the
+before the access token ends. It supplies both the first renewal time and a
+`refresh_interval` attribute for later renewals. Only CPA's refresh callback rotates
+the token; the executor never spends it to replay a failed request. A refresh refused with `401` or `403` means the
 credential needs a new sign-in. An existing `"type": "workbuddy"` auth file is
 recognized and republished when CPA imports it.
 

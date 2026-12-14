@@ -222,6 +222,59 @@ func TestPollLoginEndsAFlowItCannotResume(t *testing.T) {
 	}
 }
 
+func TestHostRefreshSchedule(t *testing.T) {
+	c := testAccount(t)
+	c.Refresh = "test-refresh"
+	c.Expires = time.Now().Add(time.Hour).UnixMilli()
+	a := authFor(c)
+	raw := map[string]any{}
+	_ = json.Unmarshal(a.StorageJSON, &raw)
+	raw["type"] = credentialProvider
+	parsed := parseAuth(pluginapi.AuthParseRequest{RawJSON: mustJSON(t, raw)})
+	sender := &fakeSender{reply: func(pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
+		return jsonReply(200, `{"code":0,"data":{"accessToken":"new","refreshToken":"rotated","expiresIn":3600}}`), nil
+	}}
+	resp, err := refreshCredential(pluginapi.AuthRefreshRequest{StorageJSON: a.StorageJSON}, sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, auth := range []pluginapi.AuthData{a, parsed.Auth, resp.Auth} {
+		interval, err := time.ParseDuration(auth.Attributes["refresh_interval"])
+		if err != nil || interval < 54*time.Minute || interval > 55*time.Minute {
+			t.Errorf("invalid host refresh interval %v", interval)
+		}
+		for _, k := range []string{"refresh", "refresh_token", "access", "access_token"} {
+			if _, ok := auth.Metadata[k]; ok {
+				t.Errorf("credential in metadata: %s", k)
+			}
+		}
+	}
+	c.Refresh = ""
+	if !authFor(c).NextRefreshAfter.IsZero() {
+		t.Error("scheduled a non-renewable credential")
+	}
+}
+
+func TestRefreshWithoutExpiryDropsStaleDeadline(t *testing.T) {
+	c := testAccount(t)
+	c.Expires = time.Now().Add(refreshLead).UnixMilli()
+	c.RefreshExpires = time.Now().Add(24 * time.Hour).UnixMilli()
+	sender := &fakeSender{reply: func(pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
+		return jsonReply(200, `{"code":0,"data":{"accessToken":"new"}}`), nil
+	}}
+	resp, err := refreshCredential(pluginapi.AuthRefreshRequest{StorageJSON: authFor(c).StorageJSON}, sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := readCredential(resp.Auth.StorageJSON)
+	if err != nil || !got.expiry().IsZero() || got.Refresh != c.Refresh || got.RefreshExpires != c.RefreshExpires {
+		t.Fatalf("unexpected credential lifetime after rotation: expiry=%v, err=%v", got.expiry(), err)
+	}
+	if interval := resp.Auth.Attributes["refresh_interval"]; interval != refreshLead.String() {
+		t.Fatalf("unknown expiry: refresh_interval=%q", interval)
+	}
+}
+
 func TestRefreshRotatesTokens(t *testing.T) {
 	resetPluginState()
 	sender := &fakeSender{reply: func(req pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
