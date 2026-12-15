@@ -334,10 +334,49 @@ func (p *streamPump) deliver(frames []sseFrame) bool {
 	return true
 }
 
+// WorkBuddy uses an empty finish reason while generating and can attach an
+// empty legacy call to a plain text answer. Strict chat clients interpret
+// non-null values as a terminal reason or a function call, respectively.
+func normalizeStreamPlaceholders(data []byte) []byte {
+	if !bytes.Contains(data, []byte(`""`)) {
+		return data
+	}
+	var chunk map[string]any
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(&chunk); err != nil || len(bytes.TrimSpace(data[dec.InputOffset():])) != 0 {
+		return data
+	}
+	choices, _ := chunk["choices"].([]any)
+	changed := false
+	for _, item := range choices {
+		choice, _ := item.(map[string]any)
+		if choice["finish_reason"] == "" {
+			choice["finish_reason"] = nil
+			changed = true
+		}
+		delta, _ := choice["delta"].(map[string]any)
+		call, _ := delta["function_call"].(map[string]any)
+		if len(call) == 2 && call["name"] == "" && call["arguments"] == "" {
+			delta["function_call"] = nil
+			changed = true
+		}
+	}
+	if !changed {
+		return data
+	}
+	normalized, err := json.Marshal(chunk)
+	if err != nil {
+		return data
+	}
+	return normalized
+}
+
 // framedEvent formats one upstream event as a single blank-line-terminated SSE
 // data event so both cross-format translators and the host's same-format SSE
 // deframer accept it.
 func framedEvent(data []byte) []byte {
+	data = normalizeStreamPlaceholders(data)
 	out := make([]byte, 0, len(data)+8)
 	out = append(out, "data: "...)
 	out = append(out, data...)

@@ -953,6 +953,57 @@ func TestStreamWithoutSSEEvents(t *testing.T) {
 	}
 }
 
+func TestStreamChoicePlaceholders(t *testing.T) {
+	decode := func(raw string) any {
+		t.Helper()
+		var value any
+		dec := json.NewDecoder(strings.NewReader(raw))
+		dec.UseNumber()
+		if err := dec.Decode(&value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	for _, tc := range []struct{ name, input, want string }{
+		{
+			"reasoning",
+			`{"choices":[{"index":0,"delta":{"reasoning_content":"thinking","function_call":null},"finish_reason":""}]}`,
+			`{"choices":[{"index":0,"delta":{"reasoning_content":"thinking","function_call":null},"finish_reason":null}]}`,
+		},
+		{
+			"stop with usage",
+			`{"choices":[{"delta":{"function_call":{"arguments":"","name":""},"tool_calls":[]},"finish_reason":"stop"}],"usage":{"total_tokens":12,"credit":0.03}}`,
+			`{"choices":[{"delta":{"function_call":null,"tool_calls":[]},"finish_reason":"stop"}],"usage":{"total_tokens":12,"credit":0.03}}`,
+		},
+		{
+			"multiple choices and partial calls",
+			`{"choices":[{"delta":{"function_call":{"name":"lookup","arguments":""}},"finish_reason":""},{"delta":{"function_call":{"name":"","arguments":"{"}},"finish_reason":""}],"id_ext":9007199254740993}`,
+			`{"choices":[{"delta":{"function_call":{"name":"lookup","arguments":""}},"finish_reason":null},{"delta":{"function_call":{"name":"","arguments":"{"}},"finish_reason":null}],"id_ext":9007199254740993}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			frame := string(framedEvent([]byte(tc.input)))
+			data := strings.TrimSuffix(strings.TrimPrefix(frame, "data: "), "\n\n")
+			if !reflect.DeepEqual(decode(data), decode(tc.want)) {
+				t.Fatalf("stream data = %s, want %s", data, tc.want)
+			}
+		})
+	}
+}
+
+func TestStreamKeepsNonPlaceholderData(t *testing.T) {
+	for _, data := range []string{
+		`{"choices":[{"delta":{"content":""},"finish_reason":null}]}`,
+		`{"choices":[{"delta":{"function_call":{"name":"","arguments":"","extension":true}},"finish_reason":"function_call"}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"function":{"name":"","arguments":""}}]},"finish_reason":"tool_calls"}]}`,
+		`{"choices":[{"finish_reason":""}]} trailing`,
+	} {
+		if got := string(framedEvent([]byte(data))); got != "data: "+data+"\n\n" {
+			t.Errorf("unexpected rewrite of %s: %q", data, got)
+		}
+	}
+}
+
 func TestStreamStandaloneUsageEventEmitsMeasurementOnly(t *testing.T) {
 	old := emitStreamFrame
 	defer func() { emitStreamFrame = old }()

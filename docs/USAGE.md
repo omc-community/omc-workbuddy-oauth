@@ -449,7 +449,10 @@ Other behaviour worth knowing:
 - A stream event is forwarded as a complete `data: <json>\n\n` SSE event without
   `[DONE]`. The host's deframer normalizes same-format streams while cross-format
   translators (such as OpenAI to Anthropic) parse the `data:` prefix directly, and
-  the host writes the terminal marker itself.
+  the host writes the terminal marker itself. The plugin maps an empty
+  `finish_reason` string to `null`. It also maps `delta.function_call` to
+  `null` when it contains only empty `name` and `arguments` strings. Partial
+  function calls and `tool_calls` are preserved.
 - A non-streaming answer with no text, no reasoning and no tool call is reported as
   `502` rather than an empty `200`.
 - Panics are caught at the plugin boundary and answered as a machine-coded error, and
