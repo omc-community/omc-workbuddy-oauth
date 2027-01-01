@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
@@ -31,7 +32,7 @@ func TestRegistrationContract(t *testing.T) {
 	if meta.Logo != publicAssetBaseURL+pluginLogo {
 		t.Fatalf("logo = %q", meta.Logo)
 	}
-	if len(meta.ConfigFields) != 5 {
+	if len(meta.ConfigFields) != 8 {
 		t.Fatalf("config fields = %+v", meta.ConfigFields)
 	}
 	for _, field := range meta.ConfigFields {
@@ -39,14 +40,24 @@ func TestRegistrationContract(t *testing.T) {
 			t.Fatalf("field %q has no default or description", field.Name)
 		}
 	}
-	var exclude *pluginapi.ConfigField
-	for i := range meta.ConfigFields {
-		if meta.ConfigFields[i].Name == "exclude_models" {
-			exclude = &meta.ConfigFields[i]
-		}
+	fieldsByName := map[string]pluginapi.ConfigField{}
+	for _, field := range meta.ConfigFields {
+		fieldsByName[field.Name] = field
 	}
-	if exclude == nil || exclude.Type != pluginapi.ConfigFieldTypeArray {
+	if exclude, ok := fieldsByName["exclude_models"]; !ok || exclude.Type != pluginapi.ConfigFieldTypeArray {
 		t.Fatalf("exclude_models field = %+v", exclude)
+	}
+	if ch, ok := fieldsByName["cooldown_hours"]; !ok || ch.Type != pluginapi.ConfigFieldTypeInteger || ch.Default != defaultCooldownHours {
+		t.Fatalf("cooldown_hours field = %+v", ch)
+	}
+	if codes, ok := fieldsByName["cooldown_status_codes"]; !ok || codes.Type != pluginapi.ConfigFieldTypeArray || !reflect.DeepEqual(codes.Default, []int{http.StatusTooManyRequests}) {
+		t.Fatalf("cooldown_status_codes field = %+v", codes)
+	}
+	if rl, ok := fieldsByName["rate_limit_cooldown_minutes"]; !ok || rl.Type != pluginapi.ConfigFieldTypeInteger || rl.Default != defaultRateLimitCooldownMinutes {
+		t.Fatalf("rate_limit_cooldown_minutes field = %+v", rl)
+	}
+	if rl := fieldsByName["rate_limit_cooldown_minutes"]; rl.Default != 5 {
+		t.Fatalf("rate_limit_cooldown_minutes default = %v, want 5", rl.Default)
 	}
 	caps := reg["capabilities"].(map[string]any)
 	if caps["executor_input_formats"].([]string)[0] != "openai" || caps["executor_output_formats"].([]string)[0] != "openai" {
@@ -54,6 +65,9 @@ func TestRegistrationContract(t *testing.T) {
 	}
 	if caps["executor_model_scope"] != "oauth" {
 		t.Fatalf("scope = %v", caps["executor_model_scope"])
+	}
+	if caps["scheduler"] != true || caps["scheduler_across_priorities"] != true {
+		t.Fatalf("scheduler capabilities = %v", caps)
 	}
 }
 
@@ -262,6 +276,44 @@ func TestManagementServesPublishedBytes(t *testing.T) {
 	}
 	if document["plugin_id"] != pluginStoreID || document["plugin_version"] != pluginVersion {
 		t.Fatalf("declaration = %v", document)
+	}
+}
+
+// TestPublicDescriptorI18nDescriptions pins the baseline omc.json i18n contract:
+// exactly the four approved public description locales, all present and nonempty,
+// and kept in sync with the new cooldown features. The plugin exposes no other
+// locale machinery (ConfigField.Description stays a single English string).
+func TestPublicDescriptorI18nDescriptions(t *testing.T) {
+	raw, err := os.ReadFile("assets/omc.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != omcDescriptorJSON {
+		t.Fatal("embedded descriptor differs from assets/omc.json")
+	}
+	var doc struct {
+		PluginVersion string `json:"plugin_version"`
+		I18n          struct {
+			Description map[string]string `json:"description"`
+		} `json:"i18n"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.PluginVersion != "0.1.17" || pluginVersion != "0.1.17" {
+		t.Fatalf("version = %q / %q, want 0.1.17", doc.PluginVersion, pluginVersion)
+	}
+	if len(doc.I18n.Description) != 4 {
+		t.Fatalf("i18n.description locales = %v, want zh/en/zh-Hant/ms", doc.I18n.Description)
+	}
+	for _, locale := range []string{"zh", "en", "zh-Hant", "ms"} {
+		text := strings.TrimSpace(doc.I18n.Description[locale])
+		if text == "" {
+			t.Fatalf("locale %q description is empty", locale)
+		}
+		if !strings.Contains(text, "5") || !strings.Contains(text, "24") {
+			t.Fatalf("locale %q description is out of sync with the 5m/24h cooldown feature: %q", locale, text)
+		}
 	}
 }
 

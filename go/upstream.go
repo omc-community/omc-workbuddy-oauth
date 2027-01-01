@@ -16,6 +16,7 @@ import (
 // The provider reports the outcome of this attempt. CPA alone chooses the
 // next credential or provider and applies its retry and cooldown policies.
 type upstreamResponse struct {
+	authID     string
 	credential credential
 	model      string
 	status     int
@@ -154,54 +155,64 @@ var resetInstant = regexp.MustCompile(`(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}
 // is a misread date, and resting a model that long on a misread costs requests.
 const maxResetHint = 31 * 24 * time.Hour
 
-// retryHint is how long a limit still runs, in whole seconds, or 0 when nothing
-// says. A Retry-After WorkBuddy sends is machine-stated and wins; otherwise the
-// instant its message names is read.
-func retryHint(headers http.Header, message string, now time.Time) int {
+// retryDeadline returns the exact upstream unfreeze instant stated in either
+// the Retry-After header (delta seconds or HTTP-date) or a fixed-offset reset
+// timestamp in the error message. The bool distinguishes an explicit upstream
+// deadline from an absent/unparseable one so fallback windows are never treated
+// as upstream-stated deadlines.
+func retryDeadline(headers http.Header, message string, now time.Time) (time.Time, bool) {
 	if headers != nil {
 		if value := strings.TrimSpace(headers.Get("Retry-After")); value != "" {
 			if seconds, err := strconv.Atoi(value); err == nil {
 				if seconds > 0 {
-					return seconds
+					return now.Add(time.Duration(seconds) * time.Second).UTC(), true
 				}
-				return 0
+				return time.Time{}, false
 			}
 			if at, err := http.ParseTime(value); err == nil {
-				wait := at.Sub(now)
-				if wait <= 0 {
-					return 0
+				if at.After(now) {
+					return at.UTC(), true
 				}
-				if seconds := int(wait / time.Second); seconds > 0 {
-					return seconds
-				}
-				return 1
+				return time.Time{}, false
 			}
 		}
 	}
-	return resetHint(message, now)
+	return resetDeadline(message, now)
 }
 
-// resetHint is how long a limit's message says it lasts, in whole seconds, or 0
-// when the message names no instant still ahead of now.
-//
-// The number is not cosmetic: CPA reads pluginabi.Error.RetryAfterSeconds as the
-// cooldown it applies (for a 429, to this model), and without it CPA falls back
-// to its own quota backoff, which starts at one second and climbs. A limit that
-// names its reset would then be retried long before the account is ready, and
-// the console could only show CPA's guess instead of WorkBuddy's own deadline.
-func resetHint(message string, now time.Time) int {
+// retryHint is how long a limit still runs, in whole seconds, or 0 when nothing
+// says. A Retry-After WorkBuddy sends is machine-stated and wins; otherwise the
+// instant its message names is read.
+func retryHint(headers http.Header, message string, now time.Time) int {
+	at, ok := retryDeadline(headers, message, now)
+	if !ok {
+		return 0
+	}
+	wait := at.Sub(now)
+	if wait <= 0 {
+		return 0
+	}
+	if seconds := int(wait / time.Second); seconds > 0 {
+		return seconds
+	}
+	return 1
+}
+
+// resetDeadline parses the exact fixed-offset unfreeze instant embedded in
+// WorkBuddy's limit message, rejecting past instants or dates beyond maxResetHint.
+func resetDeadline(message string, now time.Time) (time.Time, bool) {
 	m := resetInstant.FindStringSubmatch(message)
 	if m == nil {
-		return 0
+		return time.Time{}, false
 	}
 	hours, err := strconv.Atoi(m[8])
 	if err != nil {
-		return 0
+		return time.Time{}, false
 	}
 	minutes := 0
 	if m[9] != "" {
 		if minutes, err = strconv.Atoi(m[9]); err != nil {
-			return 0
+			return time.Time{}, false
 		}
 	}
 	offset := time.Duration(hours)*time.Hour + time.Duration(minutes)*time.Minute
@@ -214,16 +225,82 @@ func resetHint(message string, now time.Time) int {
 	wall := m[1] + "-" + m[2] + "-" + m[3] + " " + m[4] + ":" + m[5] + ":" + m[6]
 	at, err := time.ParseInLocation("2006-01-02 15:04:05", wall, zone)
 	if err != nil {
-		return 0
+		return time.Time{}, false
 	}
 	wait := at.Sub(now)
 	if wait <= 0 || wait > maxResetHint {
+		return time.Time{}, false
+	}
+	return at.UTC(), true
+}
+
+// resetHint is how long a limit's message says it lasts, in whole seconds, or 0
+// when the message names no instant still ahead of now.
+func resetHint(message string, now time.Time) int {
+	at, ok := resetDeadline(message, now)
+	if !ok {
 		return 0
 	}
+	wait := at.Sub(now)
 	if seconds := int(wait / time.Second); seconds > 0 {
 		return seconds
 	}
 	return 1
+}
+
+// foldLimitText lowercases and collapses whitespace so upstream wording is
+// matched without depending on case or spacing.
+func foldLimitText(message string) string {
+	return strings.ToLower(strings.Join(strings.Fields(message), " "))
+}
+
+// quotaExhaustedFingerprints are the words that mark a 24h quota exhaustion
+// rather than a transient throttle. Any hit keeps the conservative
+// quota_exhausted classification.
+var quotaExhaustedFingerprints = []string{
+	"usage exceeds frequency limit",
+	"reset at",
+	"quota",
+	"credits",
+}
+
+// isShortRateLimitCooldown applies the positive whitelist that decides whether a
+// cooldown-triggering failure is a short 429 rate limit rather than a 24h quota
+// exhaustion. It returns true only when every condition holds:
+//   - the effective HTTP status is 429;
+//   - the WorkBuddy business code is not 14018 (its frequency-limit code);
+//   - the raw refusal message contains "too many requests" after case folding
+//     and whitespace collapsing, or the structured error code is
+//     rate_limit_error;
+//   - the raw message carries none of the quota-exhaustion fingerprints
+//     (usage exceeds frequency limit / reset at / quota / credits);
+//   - no explicit upstream deadline (Retry-After header or reset instant) reaches
+//     beyond the short rate-limit window.
+//
+// Everything else (14018, explicit reset instants, other cooldown_status_codes
+// such as a custom 503, and unknown 429 bodies) conservatively keeps the legacy
+// quota_exhausted 24h treatment.
+func isShortRateLimitCooldown(effective int, code, rawMessage string, hasUpstreamDeadline bool, upstreamUntil, now time.Time) bool {
+	if effective != http.StatusTooManyRequests {
+		return false
+	}
+	normalizedCode := strings.ToLower(strings.TrimSpace(code))
+	if normalizedCode == "14018" {
+		return false
+	}
+	if hasUpstreamDeadline && upstreamUntil.Sub(now) > rateLimitCooldownDuration() {
+		return false
+	}
+	folded := foldLimitText(rawMessage)
+	for _, marker := range quotaExhaustedFingerprints {
+		if strings.Contains(folded, marker) {
+			return false
+		}
+	}
+	if normalizedCode == "rate_limit_error" {
+		return true
+	}
+	return strings.Contains(folded, "too many requests")
 }
 
 func (r upstreamResponse) classify(reply chunkMetadata) error {
@@ -233,6 +310,10 @@ func (r upstreamResponse) classify(reply chunkMetadata) error {
 		site = siteSpec{Name: "WorkBuddy"}
 	}
 	code, message, requestID := reply.refusal()
+	// rawRefusalMessage keeps the message exactly as the upstream refusal stated
+	// it, before any fallback wording is synthesized below. Cooldown
+	// classification must only trust this raw text.
+	rawRefusalMessage := message
 	switch code {
 	case "11128":
 		// A channel refusal does not invalidate the request for other providers.
@@ -299,6 +380,39 @@ func (r upstreamResponse) classify(reply chunkMetadata) error {
 	if effective == 0 {
 		effective = http.StatusBadGateway
 	}
+	if isCooldownStatusCode(effective) {
+		now := cooldownNow()
+		upstreamUntil, hasUpstreamDeadline := retryDeadline(r.headers, message, now)
+		reason := cooldownReasonQuotaExhausted
+		if isShortRateLimitCooldown(effective, code, rawRefusalMessage, hasUpstreamDeadline, upstreamUntil, now) {
+			reason = cooldownReasonRateLimit
+		}
+		recordModelCooldownEvent(cooldownEvent{
+			AuthID:              r.authID,
+			Model:               r.model,
+			Site:                c.Site,
+			StatusCode:          effective,
+			BusinessCode:        code,
+			UpstreamUntil:       upstreamUntil,
+			HasUpstreamDeadline: hasUpstreamDeadline,
+			Reason:              reason,
+			Now:                 now,
+		})
+		// CPA anti-lockout: track the full cooldown in the plugin and enforce it
+		// via scheduler.pick, while reporting a minimal model-scoped transient 429
+		// (RetryAfterSeconds=1, CredentialScoped=false) to CPA. CPA takes the
+		// transient model-level path (no Quota.Exceeded, no backoff escalation),
+		// immediately fails over to another uncooled account, and never stays
+		// locked after a manual single-model unban.
+		errMsg := site.Name + " is limiting this model: " + message
+		if effective != http.StatusTooManyRequests {
+			errMsg = fmt.Sprintf("%s is cooling down this model (upstream HTTP %d): %s", site.Name, effective, message)
+		}
+		err := pluginabi.NewError(pluginabi.ErrorCodeTransientRateLimit, errMsg, http.StatusTooManyRequests)
+		err.RetryAfterSeconds = 1
+		err.CredentialScoped = false
+		return err
+	}
 	switch {
 	case effective == http.StatusUnauthorized:
 		return pluginabi.NewError("reauth_required", site.Name+" sign-in has expired; sign in again", http.StatusUnauthorized)
@@ -307,15 +421,13 @@ func (r upstreamResponse) classify(reply chunkMetadata) error {
 	case effective == http.StatusForbidden:
 		return pluginabi.NewError("forbidden", site.Name+": "+message, effective)
 	case effective == http.StatusTooManyRequests:
-		// WorkBuddy's 14018 names an instant for this model and tells the user to
-		// switch models, so the refusal stays model-scoped: marking the whole
-		// credential would cool models the allowance still covers.
+		// Reached only when 429 was explicitly removed from cooldown_status_codes.
 		err := pluginabi.NewError("rate_limited", site.Name+" is limiting this model: "+message, effective)
-		err.RetryAfterSeconds = retryHint(r.headers, message, time.Now())
+		err.RetryAfterSeconds = retryHint(r.headers, message, cooldownNow())
 		return err
 	case effective == http.StatusServiceUnavailable && normalizedCode == "overloaded_error":
 		err := pluginabi.NewError("upstream_error", site.Name+" upstream failed: "+message, http.StatusServiceUnavailable)
-		err.RetryAfterSeconds = retryHint(r.headers, message, time.Now())
+		err.RetryAfterSeconds = retryHint(r.headers, message, cooldownNow())
 		return err
 	case effective >= 500:
 		return pluginabi.NewError("upstream_error", site.Name+" upstream failed: "+message, http.StatusBadGateway)

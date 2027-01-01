@@ -108,11 +108,17 @@ def smoke(library, version, descriptor):
                 raise ValueError(f"native {method} must stay on the workbuddy provider key")
         management = rpc("management.register", {})
         resources = management["resources"]
-        if [entry["path"] for entry in resources] != ["/logo.png", "/workbuddy.svg", "/codebuddy-color.svg", "/omc.json"] or any(entry["menu"] for entry in resources) or management.get("routes"):
-            raise ValueError("native public resources must be exactly four passive assets with no menu")
+        if [entry["path"] for entry in resources] != ["/logo.png", "/workbuddy.svg", "/codebuddy-color.svg", "/omc.json", "/cooldowns"]:
+            raise ValueError(f"native public resources mismatch: {resources}")
+        if [entry["menu"] for entry in resources] != ["", "", "", "", "WorkBuddy Cooldowns"]:
+            raise ValueError(f"native public resource menus mismatch: {resources}")
+        routes = management.get("routes") or []
+        if [(r.get("method"), r.get("path")) for r in routes] != [("GET", "/workbuddy/cooldowns"), ("POST", "/workbuddy/cooldowns/clear")]:
+            raise ValueError(f"native management routes mismatch: {routes}")
         prefix = f"/v0/resource/plugins/{PLUGIN_ID}"
         assets = {name: ((ROOT / "go" / "assets" / name).read_bytes(), content_type) for name, content_type in ASSETS}
         assets["omc.json"] = (descriptor, "application/json; charset=utf-8")
+        assets["cooldowns"] = ((ROOT / "go" / "webui" / "cooldowns.html").read_bytes(), "text/html; charset=utf-8")
         probes = 0
         for name, (expected, content_type) in assets.items():
             path = f"{prefix}/{name}"

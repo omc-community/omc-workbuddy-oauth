@@ -1,0 +1,1366 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WorkBuddy Cooldowns</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b101b;
+      --surface: #121a2a;
+      --surface-2: #182236;
+      --surface-hover: #1e2b44;
+      --border: #26344f;
+      --text: #e6edf7;
+      --text-muted: #93a4be;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --danger: #ef4444;
+      --danger-bg: rgba(239, 68, 68, 0.14);
+      --danger-border: rgba(239, 68, 68, 0.35);
+      --warn: #f59e0b;
+      --warn-bg: rgba(245, 158, 11, 0.14);
+      --warn-border: rgba(245, 158, 11, 0.35);
+      --ok: #10b981;
+      --ok-bg: rgba(16, 185, 129, 0.14);
+      --ok-border: rgba(16, 185, 129, 0.35);
+      --info: #38bdf8;
+      --info-bg: rgba(56, 189, 248, 0.14);
+      --info-border: rgba(56, 189, 248, 0.35);
+      --radius: 10px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      padding: 20px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 14px;
+      line-height: 1.5;
+    }
+
+    .container {
+      max-width: 1320px;
+      margin: 0 auto;
+    }
+
+    .header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+
+    .title-group h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .title-group p {
+      margin: 4px 0 0;
+      color: var(--text-muted);
+      font-size: 13px;
+    }
+
+    .header-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--ok);
+      display: inline-block;
+    }
+    .dot.warn { background: var(--warn); }
+    .dot.danger { background: var(--danger); }
+
+    button {
+      font-family: inherit;
+      font-size: 13px;
+      cursor: pointer;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      padding: 7px 12px;
+      transition: background 0.15s, border-color 0.15s, opacity 0.15s;
+    }
+    button:hover:not(:disabled) {
+      background: var(--surface-hover);
+      border-color: #3a4f75;
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+      font-weight: 600;
+    }
+    button.primary:hover:not(:disabled) {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+    button.danger-btn {
+      background: var(--danger-bg);
+      border-color: var(--danger-border);
+      color: #fca5a5;
+      font-weight: 600;
+      padding: 5px 10px;
+      font-size: 12px;
+    }
+    button.danger-btn:hover:not(:disabled) {
+      background: rgba(239, 68, 68, 0.24);
+      border-color: rgba(239, 68, 68, 0.6);
+      color: #fecaca;
+    }
+
+    .auth-panel {
+      display: none;
+      margin-bottom: 16px;
+      padding: 14px 16px;
+      background: var(--surface);
+      border: 1px solid var(--warn-border);
+      border-radius: var(--radius);
+    }
+    .auth-panel.visible { display: block; }
+    .auth-panel-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      margin-top: 8px;
+    }
+
+    input[type="text"],
+    input[type="password"],
+    input[type="number"],
+    select {
+      font-family: inherit;
+      font-size: 13px;
+      color: var(--text);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 10px;
+      outline: none;
+    }
+    input:focus, select:focus {
+      border-color: var(--accent);
+    }
+
+    .policy-panel {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 16px;
+      padding: 12px 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+    }
+    .policy-title {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 8px;
+    }
+    .policy-title strong {
+      font-size: 13px;
+    }
+    .policy-hint {
+      color: var(--text-muted);
+      font-size: 12px;
+    }
+    .policy-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+    }
+    .policy-unit {
+      color: var(--text-muted);
+      font-size: 12px;
+    }
+    .policy-status {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+    .policy-status.ok { color: #6ee7b7; }
+    .policy-status.err { color: #fca5a5; }
+
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+
+    .stat-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+    }
+    .stat-label {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-bottom: 6px;
+    }
+    .stat-value {
+      font-size: 24px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.2;
+    }
+    .stat-sub {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 5px;
+    }
+    .stat-value.danger { color: #f87171; }
+    .stat-value.warn { color: #fbbf24; }
+    .stat-value.info { color: #38bdf8; }
+    .stat-value.ok { color: #34d399; }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+      padding: 12px 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+    }
+
+    .filter-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .tab-btn {
+      padding: 5px 10px;
+      font-size: 12px;
+      background: transparent;
+      border-color: transparent;
+      color: var(--text-muted);
+    }
+    .tab-btn:hover {
+      background: var(--surface-2);
+      color: var(--text);
+    }
+    .tab-btn.active {
+      background: rgba(59, 130, 246, 0.18);
+      border-color: rgba(59, 130, 246, 0.45);
+      color: #93c5fd;
+      font-weight: 600;
+    }
+
+    .filter-inputs {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .table-wrap {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow-x: auto;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      min-width: 880px;
+    }
+
+    th, td {
+      text-align: left;
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    th {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-muted);
+      background: var(--surface-2);
+      white-space: nowrap;
+    }
+
+    tbody tr:last-child td { border-bottom: none; }
+    tbody tr:hover { background: rgba(30, 43, 68, 0.45); }
+
+    .mono {
+      font-family: var(--mono);
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .account-name {
+      font-weight: 600;
+      color: var(--text);
+      word-break: break-word;
+    }
+
+    .sub-line {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 3px;
+      word-break: break-all;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+    .badge.danger { background: var(--danger-bg); border-color: var(--danger-border); color: #fca5a5; }
+    .badge.warn { background: var(--warn-bg); border-color: var(--warn-border); color: #fcd34d; }
+    .badge.info { background: var(--info-bg); border-color: var(--info-border); color: #7dd3fc; }
+    .badge.ok { background: var(--ok-bg); border-color: var(--ok-border); color: #6ee7b7; }
+    .badge.neutral { background: var(--surface-2); border-color: var(--border); color: var(--text-muted); }
+
+    .countdown {
+      font-family: var(--mono);
+      font-size: 15px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: 0.02em;
+    }
+    .countdown.cooling { color: #f87171; }
+    .countdown.short { color: #fbbf24; }
+    .countdown.resetting { color: #38bdf8; }
+    .countdown.idle { color: var(--text-muted); font-size: 13px; font-weight: 500; }
+
+    .meta-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-top: 4px;
+    }
+
+    .empty-state {
+      padding: 46px 20px;
+      text-align: center;
+      color: var(--text-muted);
+    }
+    .empty-state strong {
+      display: block;
+      color: var(--text);
+      font-size: 15px;
+      margin-bottom: 6px;
+    }
+
+    .error-banner {
+      display: none;
+      margin-bottom: 14px;
+      padding: 11px 14px;
+      border-radius: var(--radius);
+      background: var(--danger-bg);
+      border: 1px solid var(--danger-border);
+      color: #fecaca;
+      font-size: 13px;
+    }
+    .error-banner.visible { display: block; }
+
+    .footer-note {
+      margin-top: 14px;
+      color: var(--text-muted);
+      font-size: 12px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(5, 9, 18, 0.72);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 1000;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      width: 100%;
+      max-width: 460px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+    }
+    .modal h2 {
+      margin: 0 0 10px;
+      font-size: 16px;
+    }
+    .modal p {
+      margin: 0 0 12px;
+      color: var(--text-muted);
+      font-size: 13px;
+    }
+    .modal-detail {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      margin-bottom: 14px;
+      font-size: 12px;
+    }
+    .modal-detail div + div { margin-top: 4px; }
+    .modal-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+
+    .toast-host {
+      position: fixed;
+      right: 18px;
+      bottom: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      z-index: 1100;
+      max-width: 360px;
+    }
+    .toast {
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+    }
+    .toast.ok { border-color: var(--ok-border); background: #0f2922; color: #a7f3d0; }
+    .toast.err { border-color: var(--danger-border); background: #2d1418; color: #fecaca; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div class="title-group">
+        <h1>WorkBuddy Cooldowns</h1>
+        <p>按账号 × 模型追踪冷却状态、24h 额度重置倒计时与单模型手动解封</p>
+      </div>
+      <div class="header-actions">
+        <span class="pill" id="syncPill"><span class="dot" id="syncDot"></span><span id="syncText">等待同步</span></span>
+        <span class="pill" id="clockPill">服务端时间：--:--:--</span>
+        <button type="button" id="toggleAuthBtn">管理密钥</button>
+        <button type="button" class="primary" id="refreshBtn">立即刷新</button>
+      </div>
+    </div>
+
+    <div class="auth-panel" id="authPanel">
+      <div><strong>管理密钥配置</strong>（默认自动读取 <code>localStorage['cli-proxy-auth'].state.managementKey</code>）</div>
+      <div class="auth-panel-row">
+        <input type="password" id="manualKeyInput" placeholder="输入 CPA Management Key" style="min-width: 260px; flex: 1;" />
+        <input type="text" id="manualBaseInput" placeholder="可选 API Base（留空使用同源）" style="min-width: 220px;" />
+        <button type="button" class="primary" id="saveKeyBtn">保存并连接</button>
+        <button type="button" id="clearKeyBtn">清除手动覆盖</button>
+      </div>
+    </div>
+
+    <div class="error-banner" id="errorBanner"></div>
+
+    <div class="stats-grid">
+      <div class="stat-card">
+        <div class="stat-label">当前冷却中（账号 × 模型）</div>
+        <div class="stat-value danger" id="statCooling">0</div>
+        <div class="stat-sub" id="statAccountsSub">已知账号：0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">待冷却后首次成功触发重置</div>
+        <div class="stat-value warn" id="statAwaiting">0</div>
+        <div class="stat-sub">解封或到期后首调成功即启 24h 窗口</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">24h 额度重置倒计时追踪中</div>
+        <div class="stat-value info" id="statTracking">0</div>
+        <div class="stat-sub" id="statEntriesSub">追踪记录总数：0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">当前冷却策略</div>
+        <div class="stat-value ok" id="statWindow">24h</div>
+        <div class="stat-sub" id="statCodesSub">触发状态码：429</div>
+        <div class="stat-sub" id="statShortSub">短期限流窗口：5 分钟</div>
+      </div>
+    </div>
+
+    <div class="policy-panel" id="policyPanel">
+      <div class="policy-title">
+        <strong>短期限流冷却时长配置</strong>
+        <span class="policy-hint" id="rateLimitWindowLabel">当前：5 分钟（1~60）</span>
+      </div>
+      <div class="policy-controls">
+        <input type="number" id="rateLimitMinutesInput" min="1" max="60" step="1" value="5" style="width: 96px;" />
+        <span class="policy-unit">分钟</span>
+        <button type="button" class="primary" id="saveRateLimitBtn">保存</button>
+        <span class="policy-status" id="rateLimitSaveStatus"></span>
+      </div>
+    </div>
+
+    <div class="toolbar">
+      <div class="filter-tabs" id="filterTabs">
+        <button type="button" class="tab-btn active" data-filter="all">全部</button>
+        <button type="button" class="tab-btn" data-filter="cooling">冷却中</button>
+        <button type="button" class="tab-btn" data-filter="rate_limit">短期限流</button>
+        <button type="button" class="tab-btn" data-filter="quota">额度耗尽</button>
+        <button type="button" class="tab-btn" data-filter="awaiting">待首调重置</button>
+        <button type="button" class="tab-btn" data-filter="tracking">额度倒计时</button>
+        <button type="button" class="tab-btn" data-filter="healthy">正常</button>
+      </div>
+      <div class="filter-inputs">
+        <select id="accountFilter">
+          <option value="">全部账号</option>
+        </select>
+        <input type="text" id="searchInput" placeholder="搜索账号 / 模型 / 业务码..." />
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>账号 / 站点</th>
+            <th>模型</th>
+            <th>当前状态</th>
+            <th>冷却倒计时</th>
+            <th>额度重置倒计时</th>
+            <th>最近成功</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="tableBody">
+          <tr>
+            <td colspan="7">
+              <div class="empty-state">
+                <strong>正在加载 WorkBuddy 冷却状态…</strong>
+                <div>自动校准服务端时间并开启 1s 本地倒计时 / 6s 后台轮询</div>
+              </div>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="footer-note">
+      <span id="pollInfo">本地倒计时：1s 刷新 · 状态轮询：6s（归零自动刷新）</span>
+      <span id="offsetInfo">时钟偏移：--</span>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="confirmModal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal">
+      <h2 id="modalTitle">确认解除单模型冷却？</h2>
+      <p id="modalDescription">解除后，该账号下的此模型将立即从调度排除列表中移除并恢复路由；同时会保留“待冷却后首次成功”标记，下一次成功调用将自动开始新一轮额度重置倒计时。</p>
+      <div class="modal-detail" id="modalDetail"></div>
+      <div class="modal-actions">
+        <button type="button" id="modalCancelBtn">取消</button>
+        <button type="button" class="danger-btn" id="modalConfirmBtn">确认解除冷却</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-host" id="toastHost"></div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      const POLL_INTERVAL_MS = 6000;
+      const TICK_INTERVAL_MS = 1000;
+      const MANUAL_KEY_STORAGE = 'workbuddy_cooldowns_manual_key';
+      const MANUAL_BASE_STORAGE = 'workbuddy_cooldowns_manual_base';
+      const PLUGIN_CONFIG_ID = 'omc-workbuddy-oauth';
+      const V0_MANAGEMENT_BASE = '/v0/management';
+      const V8_MANAGEMENT_BASE = '/v8/management';
+      const MODAL_DESC_QUOTA = '解除后，该账号下的此模型将立即从调度排除列表中移除并恢复路由；同时会保留“待冷却后首次成功”标记，下一次成功调用将自动开始新一轮额度重置倒计时。';
+      const MODAL_DESC_RATE_LIMIT = '解除后，该账号下的此模型将立即从调度排除列表中移除并恢复路由；本次仅解除当前短期限流，不会置位“待冷却后首次成功”标记，也不影响 24h 额度重置倒计时。';
+
+      const state = {
+        data: null,
+        serverOffsetMs: 0,
+        hasOffset: false,
+        filter: 'all',
+        accountFilter: '',
+        search: '',
+        inFlight: false,
+        lastRejectedKey: '',
+        pendingClear: null,
+        zeroRefreshTimer: null,
+        rateLimitDirty: false
+      };
+
+      const el = {
+        syncDot: document.getElementById('syncDot'),
+        syncText: document.getElementById('syncText'),
+        clockPill: document.getElementById('clockPill'),
+        toggleAuthBtn: document.getElementById('toggleAuthBtn'),
+        refreshBtn: document.getElementById('refreshBtn'),
+        authPanel: document.getElementById('authPanel'),
+        manualKeyInput: document.getElementById('manualKeyInput'),
+        manualBaseInput: document.getElementById('manualBaseInput'),
+        saveKeyBtn: document.getElementById('saveKeyBtn'),
+        clearKeyBtn: document.getElementById('clearKeyBtn'),
+        errorBanner: document.getElementById('errorBanner'),
+        statCooling: document.getElementById('statCooling'),
+        statAccountsSub: document.getElementById('statAccountsSub'),
+        statAwaiting: document.getElementById('statAwaiting'),
+        statTracking: document.getElementById('statTracking'),
+        statEntriesSub: document.getElementById('statEntriesSub'),
+        statWindow: document.getElementById('statWindow'),
+        statCodesSub: document.getElementById('statCodesSub'),
+        statShortSub: document.getElementById('statShortSub'),
+        rateLimitWindowLabel: document.getElementById('rateLimitWindowLabel'),
+        rateLimitMinutesInput: document.getElementById('rateLimitMinutesInput'),
+        saveRateLimitBtn: document.getElementById('saveRateLimitBtn'),
+        rateLimitSaveStatus: document.getElementById('rateLimitSaveStatus'),
+        filterTabs: document.getElementById('filterTabs'),
+        accountFilter: document.getElementById('accountFilter'),
+        searchInput: document.getElementById('searchInput'),
+        tableBody: document.getElementById('tableBody'),
+        offsetInfo: document.getElementById('offsetInfo'),
+        confirmModal: document.getElementById('confirmModal'),
+        modalDescription: document.getElementById('modalDescription'),
+        modalDetail: document.getElementById('modalDetail'),
+        modalCancelBtn: document.getElementById('modalCancelBtn'),
+        modalConfirmBtn: document.getElementById('modalConfirmBtn'),
+        toastHost: document.getElementById('toastHost')
+      };
+
+      function escapeHtml(value) {
+        return String(value == null ? '' : value)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      function safeReadStorage(store, key) {
+        try {
+          if (!store) return '';
+          return store.getItem(key) || '';
+        } catch (_) {
+          return '';
+        }
+      }
+
+      function readCliProxyAuthFrom(win) {
+        try {
+          if (!win || !win.localStorage) return null;
+          const raw = win.localStorage.getItem('cli-proxy-auth');
+          if (!raw) return null;
+          const parsed = JSON.parse(raw);
+          if (parsed && parsed.state && typeof parsed.state === 'object') {
+            return {
+              managementKey: typeof parsed.state.managementKey === 'string' ? parsed.state.managementKey.trim() : '',
+              apiBase: typeof parsed.state.apiBase === 'string' ? parsed.state.apiBase.trim() : ''
+            };
+          }
+        } catch (_) {
+          // Ignore cross-origin or malformed storage errors.
+        }
+        return null;
+      }
+
+      function resolveAuthContext() {
+        const manualKey = safeReadStorage(window.sessionStorage, MANUAL_KEY_STORAGE).trim();
+        const manualBase = safeReadStorage(window.sessionStorage, MANUAL_BASE_STORAGE).trim();
+
+        let key = manualKey;
+        let apiBase = manualBase;
+
+        const sources = [window];
+        try {
+          if (window.parent && window.parent !== window) sources.push(window.parent);
+        } catch (_) {}
+        try {
+          if (window.opener && window.opener !== window) sources.push(window.opener);
+        } catch (_) {}
+
+        for (const win of sources) {
+          const auth = readCliProxyAuthFrom(win);
+          if (!auth) continue;
+          if (!key && auth.managementKey) key = auth.managementKey;
+          if (!apiBase && auth.apiBase) apiBase = auth.apiBase;
+          if (key && apiBase) break;
+        }
+
+        if (!key) {
+          const fallbackKeys = ['cpa_management_key', 'cpa-management-key', 'management_key', 'managementKey'];
+          for (const k of fallbackKeys) {
+            const v = safeReadStorage(window.localStorage, k).trim() || safeReadStorage(window.sessionStorage, k).trim();
+            if (v) {
+              key = v;
+              break;
+            }
+          }
+        }
+
+        return {
+          key: key,
+          apiBase: apiBase.replace(/\/+$/, '')
+        };
+      }
+
+      function serverNowMs() {
+        return Date.now() + state.serverOffsetMs;
+      }
+
+      function formatDuration(ms) {
+        const totalSec = Math.max(0, Math.ceil(ms / 1000));
+        const days = Math.floor(totalSec / 86400);
+        const hours = Math.floor((totalSec % 86400) / 3600);
+        const mins = Math.floor((totalSec % 3600) / 60);
+        const secs = totalSec % 60;
+        const hh = String(hours).padStart(2, '0');
+        const mm = String(mins).padStart(2, '0');
+        const ss = String(secs).padStart(2, '0');
+        if (days > 0) {
+          return days + 'd ' + hh + ':' + mm + ':' + ss;
+        }
+        return hh + ':' + mm + ':' + ss;
+      }
+
+      function formatTimestamp(iso) {
+        if (!iso) return '—';
+        const ms = Date.parse(iso);
+        if (!Number.isFinite(ms)) return iso;
+        const d = new Date(ms);
+        const pad = function (n) { return String(n).padStart(2, '0'); };
+        return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
+          ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+      }
+
+      function showToast(message, type) {
+        const node = document.createElement('div');
+        node.className = 'toast ' + (type === 'err' ? 'err' : 'ok');
+        node.textContent = message;
+        el.toastHost.appendChild(node);
+        window.setTimeout(function () {
+          node.remove();
+        }, 3800);
+      }
+
+      function setErrorBanner(message) {
+        if (message) {
+          el.errorBanner.textContent = message;
+          el.errorBanner.classList.add('visible');
+        } else {
+          el.errorBanner.textContent = '';
+          el.errorBanner.classList.remove('visible');
+        }
+      }
+
+      function setSyncStatus(kind, text) {
+        el.syncDot.className = 'dot' + (kind === 'warn' ? ' warn' : kind === 'danger' ? ' danger' : '');
+        el.syncText.textContent = text;
+      }
+
+      function buildManagementURL(apiBase, managementPrefix, subpath) {
+        const base = (apiBase || '').replace(/\/+$/, '');
+        // Strip any management prefix already present in apiBase to avoid double prefixing.
+        const origin = base.replace(/\/(?:v[0-9]+)\/management\/?$/i, '');
+        return origin + managementPrefix + subpath;
+      }
+
+      function readETag(headers) {
+        if (!headers) return '';
+        if (typeof headers.get === 'function') {
+          return headers.get('ETag') || headers.get('etag') || '';
+        }
+        return headers.ETag || headers.etag || headers['Etag'] || '';
+      }
+
+      async function apiRequestRaw(subpath, method, payload, basePath, extraHeaders) {
+        const ctx = resolveAuthContext();
+        if (!ctx.key) {
+          el.authPanel.classList.add('visible');
+          throw new Error('未检测到管理密钥，请在上方输入 CPA Management Key。');
+        }
+        if (state.lastRejectedKey && state.lastRejectedKey === ctx.key) {
+          el.authPanel.classList.add('visible');
+          throw new Error('当前管理密钥已被服务端拒绝（401/403），请更新密钥后重试。');
+        }
+
+        const url = buildManagementURL(ctx.apiBase, basePath || V0_MANAGEMENT_BASE, subpath);
+        const headers = {
+          'Authorization': 'Bearer ' + ctx.key,
+          'X-Management-Key': ctx.key
+        };
+        if (extraHeaders) {
+          for (const name of Object.keys(extraHeaders)) {
+            if (extraHeaders[name] !== undefined && extraHeaders[name] !== null && extraHeaders[name] !== '') {
+              headers[name] = extraHeaders[name];
+            }
+          }
+        }
+        const opts = {
+          method: method || 'GET',
+          headers: headers,
+          credentials: 'same-origin',
+          cache: 'no-store'
+        };
+        if (payload !== undefined) {
+          headers['Content-Type'] = 'application/json';
+          opts.body = JSON.stringify(payload);
+        }
+
+        const resp = await window.fetch(url, opts);
+        let data = null;
+        const text = await resp.text();
+        if (text) {
+          try {
+            data = JSON.parse(text);
+          } catch (_) {
+            data = { error: text };
+          }
+        }
+
+        if (resp.status === 401 || resp.status === 403) {
+          state.lastRejectedKey = ctx.key;
+          el.authPanel.classList.add('visible');
+          throw new Error('管理密钥鉴权失败（HTTP ' + resp.status + '），已暂停自动轮询以防触发安全封禁。');
+        }
+        state.lastRejectedKey = '';
+        if (resp.status === 412) {
+          throw new Error('配置已被其他会话修改（HTTP 412），请刷新后重试保存。');
+        }
+        if (!resp.ok) {
+          const msg = (data && (data.error || data.message)) || ('请求失败（HTTP ' + resp.status + '）');
+          throw new Error(msg);
+        }
+        return { status: resp.status, ok: resp.ok, data: data, headers: resp.headers };
+      }
+
+      async function apiRequest(subpath, method, payload, basePath, extraHeaders) {
+        const result = await apiRequestRaw(subpath, method, payload, basePath, extraHeaders);
+        return result.data;
+      }
+
+      function updateServerClock(serverTimeISO) {
+        if (!serverTimeISO) return;
+        const parsed = Date.parse(serverTimeISO);
+        if (!Number.isFinite(parsed)) return;
+        state.serverOffsetMs = parsed - Date.now();
+        state.hasOffset = true;
+        const rounded = Math.round(state.serverOffsetMs);
+        const sign = rounded >= 0 ? '+' : '';
+        el.offsetInfo.textContent = '时钟偏移：' + sign + rounded + ' ms';
+      }
+
+      function itemStatus(item, nowMs) {
+        const cooling = Boolean(item.cooldown_until && Date.parse(item.cooldown_until) > nowMs);
+        if (cooling) return 'cooling';
+        if (item.awaiting_post_cooldown_reset) return 'awaiting';
+        if (item.quota_reset_at && Date.parse(item.quota_reset_at) > nowMs) return 'tracking';
+        return 'healthy';
+      }
+
+      function itemReason(item) {
+        return item && item.cooldown_reason === 'rate_limit' ? 'rate_limit' : 'quota_exhausted';
+      }
+
+      function reasonLabel(reason) {
+        return reason === 'rate_limit' ? '短期限流' : '额度耗尽';
+      }
+
+      function unwrapPluginConfig(data) {
+        if (data && typeof data === 'object' && !Array.isArray(data)) {
+          if (data.config && typeof data.config === 'object' && !Array.isArray(data.config)) {
+            return data.config;
+          }
+          if (data.data && typeof data.data === 'object' && data.data.config && typeof data.data.config === 'object' && !Array.isArray(data.data.config)) {
+            return data.data.config;
+          }
+          return data;
+        }
+        return {};
+      }
+
+      function setRateLimitSaveStatus(kind, text) {
+        el.rateLimitSaveStatus.className = 'policy-status' + (kind ? ' ' + kind : '');
+        el.rateLimitSaveStatus.textContent = text || '';
+      }
+
+      function siteLabel(site) {
+        if (site === 'workbuddy-ai') return 'WorkBuddy AI';
+        if (site === 'workbuddy') return 'WorkBuddy';
+        return 'WorkBuddy';
+      }
+
+      function sourceLabel(source) {
+        if (source === 'upstream_retry_after') return '上游精确解冻';
+        if (source === 'default_24h') return '默认冷却窗口';
+        if (source === 'short_rate_limit') return '短期限流窗口';
+        return source || '未知来源';
+      }
+
+      function populateAccountFilter(data) {
+        const current = state.accountFilter;
+        const seen = new Map();
+        const accounts = Array.isArray(data && data.accounts) ? data.accounts : [];
+        for (const acc of accounts) {
+          if (!acc || !acc.auth_id) continue;
+          seen.set(acc.auth_id, acc.label || acc.auth_id);
+        }
+        const items = Array.isArray(data && data.items) ? data.items : [];
+        for (const item of items) {
+          if (!item || !item.auth_id || seen.has(item.auth_id)) continue;
+          seen.set(item.auth_id, item.account_label || item.auth_id);
+        }
+
+        const options = ['<option value="">全部账号（' + seen.size + '）</option>'];
+        const sorted = Array.from(seen.entries()).sort(function (a, b) {
+          return a[1].localeCompare(b[1]);
+        });
+        for (const pair of sorted) {
+          const id = pair[0];
+          const label = pair[1];
+          const selected = id === current ? ' selected' : '';
+          const display = label !== id ? label + ' (' + id + ')' : id;
+          options.push('<option value="' + escapeHtml(id) + '"' + selected + '>' + escapeHtml(display) + '</option>');
+        }
+        el.accountFilter.innerHTML = options.join('');
+      }
+
+      function renderSummary(data) {
+        const summary = (data && data.summary) || {};
+        const cfg = (data && data.config) || {};
+        el.statCooling.textContent = String(summary.active_cooldowns || 0);
+        el.statAccountsSub.textContent = '已知账号：' + String(summary.known_accounts || 0);
+        el.statAwaiting.textContent = String(summary.awaiting_reset || 0);
+        el.statTracking.textContent = String(summary.tracking_quota_reset || 0);
+        el.statEntriesSub.textContent = '追踪记录总数：' + String(summary.total_entries || 0);
+        el.statWindow.textContent = String(cfg.cooldown_hours || 24) + 'h';
+        const codes = Array.isArray(cfg.cooldown_status_codes) && cfg.cooldown_status_codes.length > 0
+          ? cfg.cooldown_status_codes.join(', ')
+          : '已禁用';
+        el.statCodesSub.textContent = '触发状态码：' + codes;
+        const shortMinutes = Number.isFinite(Number(cfg.rate_limit_cooldown_minutes))
+          ? Number(cfg.rate_limit_cooldown_minutes)
+          : 5;
+        el.statShortSub.textContent = '短期限流窗口：' + shortMinutes + ' 分钟';
+        el.rateLimitWindowLabel.textContent = '当前：' + shortMinutes + ' 分钟（1~60）';
+        if (!state.rateLimitDirty && document.activeElement !== el.rateLimitMinutesInput) {
+          el.rateLimitMinutesInput.value = String(shortMinutes);
+        }
+      }
+
+      function renderTable() {
+        const data = state.data;
+        if (!data) return;
+
+        const nowMs = serverNowMs();
+        const items = Array.isArray(data.items) ? data.items : [];
+        const q = state.search.trim().toLowerCase();
+
+        const filtered = items.filter(function (item) {
+          const st = itemStatus(item, nowMs);
+          const reason = itemReason(item);
+          if (state.filter === 'rate_limit') {
+            if (st !== 'cooling' || reason !== 'rate_limit') return false;
+          } else if (state.filter === 'quota') {
+            if (st !== 'cooling' || reason !== 'quota_exhausted') return false;
+          } else if (state.filter !== 'all' && st !== state.filter) {
+            return false;
+          }
+          if (state.accountFilter && item.auth_id !== state.accountFilter) return false;
+          if (q) {
+            const hay = [
+              item.auth_id,
+              item.account_label,
+              item.site,
+              item.model,
+              item.business_code,
+              item.cooldown_source,
+              item.cooldown_reason,
+              item.status_code ? String(item.status_code) : ''
+            ].join(' ').toLowerCase();
+            if (hay.indexOf(q) === -1) return false;
+          }
+          return true;
+        });
+
+        if (filtered.length === 0) {
+          const msg = items.length === 0
+            ? '暂无冷却或额度重置追踪记录'
+            : '当前筛选条件下没有匹配的账号 × 模型记录';
+          const sub = items.length === 0
+            ? '当某个 WorkBuddy 账号的模型触发限流冷却或完成冷却后首次成功调用时，状态将自动出现在这里。'
+            : '尝试切换状态筛选或清空搜索关键词。';
+          el.tableBody.innerHTML =
+            '<tr><td colspan="7"><div class="empty-state"><strong>' + escapeHtml(msg) +
+            '</strong><div>' + escapeHtml(sub) + '</div></div></td></tr>';
+          return;
+        }
+
+        const rows = filtered.map(function (item) {
+          const st = itemStatus(item, nowMs);
+          const reason = itemReason(item);
+          const coolMs = item.cooldown_until ? Date.parse(item.cooldown_until) - nowMs : 0;
+          const isCooling = Number.isFinite(coolMs) && coolMs > 0;
+          const resetMs = item.quota_reset_at ? Date.parse(item.quota_reset_at) - nowMs : 0;
+          const isResetTracking = Number.isFinite(resetMs) && resetMs > 0;
+
+          let statusBadge = '<span class="badge ok">正常</span>';
+          if (st === 'cooling') {
+            statusBadge = reason === 'rate_limit'
+              ? '<span class="badge warn">短期限流</span>'
+              : '<span class="badge danger">额度耗尽</span>';
+          }
+          else if (st === 'awaiting') statusBadge = '<span class="badge warn">待解冻首调</span>';
+          else if (st === 'tracking') statusBadge = '<span class="badge info">额度窗口追踪中</span>';
+
+          let cooldownHtml = '<div class="countdown idle">未冷却</div>';
+          if (isCooling) {
+            const tags = [];
+            tags.push('<span class="badge neutral">' + escapeHtml(sourceLabel(item.cooldown_source)) + '</span>');
+            if (item.status_code) {
+              tags.push('<span class="badge danger">HTTP ' + escapeHtml(item.status_code) + '</span>');
+            }
+            if (item.business_code) {
+              tags.push('<span class="badge warn">code ' + escapeHtml(item.business_code) + '</span>');
+            }
+            tags.push('<span class="badge ' + (reason === 'rate_limit' ? 'warn' : 'danger') + '">' + escapeHtml(reasonLabel(reason)) + '</span>');
+            cooldownHtml =
+              '<div class="countdown ' + (reason === 'rate_limit' ? 'short' : 'cooling') + '" data-countdown-until="' + escapeHtml(item.cooldown_until) + '" data-countdown-kind="cooldown" data-was-active="1">' +
+              escapeHtml(formatDuration(coolMs)) + '</div>' +
+              '<div class="sub-line">解冻：' + escapeHtml(formatTimestamp(item.cooldown_until)) + '</div>' +
+              '<div class="meta-tags">' + tags.join('') + '</div>';
+          } else if (item.last_cooldown_at) {
+            cooldownHtml =
+              '<div class="countdown idle">已解除 / 到期</div>' +
+              '<div class="sub-line">上次冷却：' + escapeHtml(formatTimestamp(item.last_cooldown_at)) + '</div>';
+          }
+
+          let quotaHtml = '<div class="countdown idle">未记录</div>';
+          if (isResetTracking) {
+            quotaHtml =
+              '<div class="countdown resetting" data-countdown-until="' + escapeHtml(item.quota_reset_at) + '" data-countdown-kind="quota" data-was-active="1">' +
+              escapeHtml(formatDuration(resetMs)) + '</div>' +
+              '<div class="sub-line">预计重置：' + escapeHtml(formatTimestamp(item.quota_reset_at)) + '</div>';
+          } else if (item.awaiting_post_cooldown_reset && reason !== 'rate_limit') {
+            quotaHtml =
+              '<span class="badge warn">待冷却后首次成功触发</span>' +
+              '<div class="sub-line">首次成功调用将重置为 +' + escapeHtml((data.config && data.config.cooldown_hours) || 24) + 'h</div>';
+          } else if (item.awaiting_post_cooldown_reset && reason === 'rate_limit') {
+            quotaHtml =
+              '<span class="badge neutral">短期限流不影响额度窗口</span>';
+          } else if (item.quota_reset_at) {
+            quotaHtml =
+              '<div class="countdown idle">已到达重置点</div>' +
+              '<div class="sub-line">上次窗口：' + escapeHtml(formatTimestamp(item.quota_reset_at)) + '</div>';
+          }
+
+          const displayLabel = item.account_label || item.auth_id;
+          const siteTag = '<span class="badge neutral">' + escapeHtml(siteLabel(item.site)) + '</span>';
+          const actionBtn = isCooling
+            ? '<button type="button" class="danger-btn" data-action="clear" data-auth-id="' + escapeHtml(item.auth_id) +
+              '" data-model="' + escapeHtml(item.model) + '" data-label="' + escapeHtml(displayLabel) +
+              '" data-reason="' + escapeHtml(reason) + '">解除冷却</button>'
+            : '<button type="button" disabled>无需解封</button>';
+
+          return '<tr>' +
+            '<td><div class="account-name">' + escapeHtml(displayLabel) + '</div>' +
+              '<div class="sub-line mono">' + escapeHtml(item.auth_id) + '</div>' +
+              '<div class="meta-tags">' + siteTag + '</div></td>' +
+            '<td><span class="mono">' + escapeHtml(item.model) + '</span></td>' +
+            '<td>' + statusBadge + '</td>' +
+            '<td>' + cooldownHtml + '</td>' +
+            '<td>' + quotaHtml + '</td>' +
+            '<td><div class="mono">' + escapeHtml(formatTimestamp(item.last_success_at)) + '</div></td>' +
+            '<td>' + actionBtn + '</td>' +
+            '</tr>';
+        });
+
+        el.tableBody.innerHTML = rows.join('');
+      }
+
+      function scheduleZeroRefresh() {
+        if (state.zeroRefreshTimer) return;
+        state.zeroRefreshTimer = window.setTimeout(function () {
+          state.zeroRefreshTimer = null;
+          loadCooldowns({ silent: true });
+        }, 400);
+      }
+
+      function tickCountdowns() {
+        if (state.hasOffset) {
+          const d = new Date(serverNowMs());
+          const pad = function (n) { return String(n).padStart(2, '0'); };
+          el.clockPill.textContent = '服务端时间：' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+        }
+
+        const nodes = document.querySelectorAll('[data-countdown-until]');
+        let crossedZero = false;
+        const nowMs = serverNowMs();
+        for (const node of nodes) {
+          const targetIso = node.getAttribute('data-countdown-until');
+          const targetMs = Date.parse(targetIso);
+          if (!Number.isFinite(targetMs)) continue;
+          const remaining = targetMs - nowMs;
+          if (remaining <= 0) {
+            node.textContent = '00:00:00';
+            if (node.getAttribute('data-was-active') === '1') {
+              node.setAttribute('data-was-active', '0');
+              crossedZero = true;
+            }
+          } else {
+            node.textContent = formatDuration(remaining);
+          }
+        }
+        if (crossedZero) {
+          scheduleZeroRefresh();
+        }
+      }
+
+      async function loadCooldowns(options) {
+        const opts = options || {};
+        if (state.inFlight) return;
+        state.inFlight = true;
+        if (!opts.silent) {
+          el.refreshBtn.disabled = true;
+          setSyncStatus('warn', '同步中…');
+        }
+        try {
+          const data = await apiRequest('/workbuddy/cooldowns', 'GET', undefined, V0_MANAGEMENT_BASE);
+          state.data = data;
+          updateServerClock(data.server_time);
+          setErrorBanner('');
+          renderSummary(data);
+          populateAccountFilter(data);
+          renderTable();
+          tickCountdowns();
+          setSyncStatus('ok', '已同步');
+        } catch (err) {
+          setSyncStatus('danger', '同步失败');
+          setErrorBanner(err && err.message ? err.message : '加载冷却状态失败');
+        } finally {
+          state.inFlight = false;
+          el.refreshBtn.disabled = false;
+        }
+      }
+
+      function openConfirmModal(authId, model, label, reason) {
+        const clearReason = reason === 'rate_limit' ? 'rate_limit' : 'quota_exhausted';
+        state.pendingClear = { auth_id: authId, model: model, label: label, reason: clearReason };
+        el.modalDescription.textContent = clearReason === 'rate_limit' ? MODAL_DESC_RATE_LIMIT : MODAL_DESC_QUOTA;
+        el.modalDetail.innerHTML =
+          '<div><strong>账号：</strong>' + escapeHtml(label) + '</div>' +
+          '<div><strong>Auth ID：</strong><span class="mono">' + escapeHtml(authId) + '</span></div>' +
+          '<div><strong>模型：</strong><span class="mono">' + escapeHtml(model) + '</span></div>';
+        el.confirmModal.classList.add('open');
+      }
+
+      function closeConfirmModal() {
+        state.pendingClear = null;
+        el.confirmModal.classList.remove('open');
+      }
+
+      async function executeClearCooldown() {
+        if (!state.pendingClear) return;
+        const target = state.pendingClear;
+        el.modalConfirmBtn.disabled = true;
+        try {
+          const res = await apiRequest('/workbuddy/cooldowns/clear', 'POST', {
+            auth_id: target.auth_id,
+            model: target.model
+          }, V0_MANAGEMENT_BASE);
+          if (res && res.server_time) {
+            updateServerClock(res.server_time);
+          }
+          closeConfirmModal();
+          if (res && res.cleared) {
+            showToast('已解除 ' + target.label + ' / ' + target.model + ' 的冷却', 'ok');
+          } else {
+            showToast(target.label + ' / ' + target.model + ' 当前未处于冷却中', 'ok');
+          }
+          await loadCooldowns({ silent: true });
+        } catch (err) {
+          showToast(err && err.message ? err.message : '解除冷却失败', 'err');
+        } finally {
+          el.modalConfirmBtn.disabled = false;
+        }
+      }
+
+      async function saveRateLimitMinutes() {
+        const raw = String(el.rateLimitMinutesInput.value || '').trim();
+        const minutes = Number(raw);
+        if (!raw || !Number.isInteger(minutes) || minutes < 1 || minutes > 60) {
+          setRateLimitSaveStatus('err', '请输入 1~60 的整数分钟数');
+          return;
+        }
+        el.saveRateLimitBtn.disabled = true;
+        setRateLimitSaveStatus('', '正在读取当前插件配置…');
+        try {
+          const configPath = '/config/plugins/configs/' + encodeURIComponent(PLUGIN_CONFIG_ID);
+          const currentResp = await apiRequestRaw(configPath, 'GET', undefined, V8_MANAGEMENT_BASE);
+          const current = currentResp.data;
+          const etag = readETag(currentResp.headers);
+          const putHeaders = etag ? { 'If-Match': etag } : null;
+          const merged = Object.assign({}, unwrapPluginConfig(current), {
+            rate_limit_cooldown_minutes: minutes
+          });
+          await apiRequestRaw(configPath, 'PUT', merged, V8_MANAGEMENT_BASE, putHeaders);
+          state.rateLimitDirty = false;
+          setRateLimitSaveStatus('ok', '已保存为 ' + minutes + ' 分钟（仅对后续新触发的短期限流生效）');
+          showToast('短期限流冷却时长已更新为 ' + minutes + ' 分钟', 'ok');
+          await loadCooldowns({ silent: true });
+        } catch (err) {
+          setRateLimitSaveStatus('err', err && err.message ? err.message : '保存失败');
+        } finally {
+          el.saveRateLimitBtn.disabled = false;
+        }
+      }
+
+      el.toggleAuthBtn.addEventListener('click', function () {
+        el.authPanel.classList.toggle('visible');
+      });
+
+      el.rateLimitMinutesInput.addEventListener('input', function () {
+        state.rateLimitDirty = true;
+        setRateLimitSaveStatus('', '');
+      });
+      el.saveRateLimitBtn.addEventListener('click', saveRateLimitMinutes);
+
+      el.saveKeyBtn.addEventListener('click', function () {
+        const key = el.manualKeyInput.value.trim();
+        const base = el.manualBaseInput.value.trim();
+        try {
+          if (key) window.sessionStorage.setItem(MANUAL_KEY_STORAGE, key);
+          else window.sessionStorage.removeItem(MANUAL_KEY_STORAGE);
+          if (base) window.sessionStorage.setItem(MANUAL_BASE_STORAGE, base);
+          else window.sessionStorage.removeItem(MANUAL_BASE_STORAGE);
+        } catch (_) {}
+        state.lastRejectedKey = '';
+        el.authPanel.classList.remove('visible');
+        loadCooldowns();
+      });
+
+      el.clearKeyBtn.addEventListener('click', function () {
+        try {
+          window.sessionStorage.removeItem(MANUAL_KEY_STORAGE);
+          window.sessionStorage.removeItem(MANUAL_BASE_STORAGE);
+        } catch (_) {}
+        el.manualKeyInput.value = '';
+        el.manualBaseInput.value = '';
+        state.lastRejectedKey = '';
+        loadCooldowns();
+      });
+
+      el.refreshBtn.addEventListener('click', function () {
+        state.lastRejectedKey = '';
+        loadCooldowns();
+      });
+
+      el.filterTabs.addEventListener('click', function (ev) {
+        const btn = ev.target.closest('button[data-filter]');
+        if (!btn) return;
+        state.filter = btn.getAttribute('data-filter') || 'all';
+        for (const tab of el.filterTabs.querySelectorAll('button[data-filter]')) {
+          tab.classList.toggle('active', tab === btn);
+        }
+        renderTable();
+      });
+
+      el.accountFilter.addEventListener('change', function () {
+        state.accountFilter = el.accountFilter.value;
+        renderTable();
+      });
+
+      el.searchInput.addEventListener('input', function () {
+        state.search = el.searchInput.value;
+        renderTable();
+      });
+
+      el.tableBody.addEventListener('click', function (ev) {
+        const btn = ev.target.closest('button[data-action="clear"]');
+        if (!btn) return;
+        openConfirmModal(
+          btn.getAttribute('data-auth-id') || '',
+          btn.getAttribute('data-model') || '',
+          btn.getAttribute('data-label') || '',
+          btn.getAttribute('data-reason') || ''
+        );
+      });
+
+      el.modalCancelBtn.addEventListener('click', closeConfirmModal);
+      el.confirmModal.addEventListener('click', function (ev) {
+        if (ev.target === el.confirmModal) closeConfirmModal();
+      });
+      el.modalConfirmBtn.addEventListener('click', executeClearCooldown);
+
+      document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'visible') {
+          loadCooldowns({ silent: true });
+        }
+      });
+
+      el.manualKeyInput.value = safeReadStorage(window.sessionStorage, MANUAL_KEY_STORAGE);
+      el.manualBaseInput.value = safeReadStorage(window.sessionStorage, MANUAL_BASE_STORAGE);
+
+      loadCooldowns();
+      window.setInterval(tickCountdowns, TICK_INTERVAL_MS);
+      window.setInterval(function () {
+        if (document.visibilityState === 'hidden') return;
+        const ctx = resolveAuthContext();
+        if (!ctx.key || (state.lastRejectedKey && state.lastRejectedKey === ctx.key)) return;
+        loadCooldowns({ silent: true });
+      }, POLL_INTERVAL_MS);
+    })();
+  </script>
+</body>
+</html>

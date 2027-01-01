@@ -88,6 +88,8 @@ func resetPluginState() {
 	denialMu.Unlock()
 	resetConversationKeyCache()
 	resetPromptRescueCache()
+	resetCooldownState()
+	resetManagementState()
 	_ = configure(nil)
 }
 

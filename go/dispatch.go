@@ -78,17 +78,22 @@ func registration() any {
 				{Name: "app_version", Type: pluginapi.ConfigFieldTypeString, Default: defaultAppVersion, Description: "WorkBuddy desktop version override claimed in User-Agent (defaults: 5.13.2 for WorkBuddy China, 5.12.5 for WorkBuddy AI). WorkBuddy refuses a chat that does not name a WorkBuddy client."},
 				{Name: "cli_version", Type: pluginapi.ConfigFieldTypeString, Default: defaultCLIVersion, Description: "WorkBuddy CLI version override claimed in User-Agent (defaults: 2.185.0 for WorkBuddy China, 2.181.0 for WorkBuddy AI)."},
 				{Name: "exclude_models", Type: pluginapi.ConfigFieldTypeArray, Default: []string{}, Description: "Model ids this plugin never advertises. WorkBuddy's product config lists models an account's plan does not include, and that is only learned by being refused; naming them here keeps CPA from routing those models to this credential in the first place. A refused model is otherwise hidden on its own for twelve hours."},
+				{Name: "cooldown_hours", Type: pluginapi.ConfigFieldTypeInteger, Default: defaultCooldownHours, Description: "Fallback per-account per-model cooldown and 24h quota reset tracking window in hours (default 24) when upstream does not provide an explicit reset deadline."},
+				{Name: "cooldown_status_codes", Type: pluginapi.ConfigFieldTypeArray, Default: []int{http.StatusTooManyRequests}, Description: "Upstream HTTP status codes (including mapped WorkBuddy business codes such as 14018 -> 429) that trigger per-account per-model cooldown (default [429])."},
+				{Name: "rate_limit_cooldown_minutes", Type: pluginapi.ConfigFieldTypeInteger, Default: defaultRateLimitCooldownMinutes, Description: "Short per-account per-model cooldown window in minutes (1-60, default 5) for a plain 429 rate limit. Kept distinct from the 24h quota-exhaustion cooldown: it never sets awaiting_post_cooldown_reset and never shortens or downgrades an already active quota cooldown."},
 			},
 		},
 		"capabilities": map[string]any{
-			"auth_provider":           true,
-			"model_provider":          true,
-			"executor":                true,
-			"executor_model_scope":    "oauth",
-			"executor_input_formats":  []string{"openai"},
-			"executor_output_formats": []string{"openai"},
-			"quota_provider":          true,
-			"management_api":          true,
+			"auth_provider":               true,
+			"model_provider":              true,
+			"executor":                    true,
+			"executor_model_scope":        "oauth",
+			"executor_input_formats":      []string{"openai"},
+			"executor_output_formats":     []string{"openai"},
+			"quota_provider":              true,
+			"management_api":              true,
+			"scheduler":                   true,
+			"scheduler_across_priorities": true,
 		},
 	}
 }
@@ -167,18 +172,15 @@ func handleMethod(method string, raw []byte) (any, error) {
 		}
 		return v, nil
 	case "management.register":
-		return map[string]any{"resources": []map[string]any{
-			{"path": "/" + pluginLogo, "menu": "", "description": "Plugin sticker mark: the plugin's face in a store."},
-			{"path": "/" + workbuddyMark, "menu": "", "description": "WorkBuddy mark for the China build's sign-in entry."},
-			{"path": "/" + aiLogo, "menu": "", "description": "CodeBuddy mark for the WorkBuddy AI sign-in entry."},
-			{"path": "/omc.json", "menu": "", "description": "Public, optional OMC plugin declaration."},
-		}}, nil
+		return managementRegistration(raw), nil
 	case "management.handle":
 		var r rpcManagement
 		if err := unmarshal(raw, &r); err != nil {
 			return nil, err
 		}
-		return handleManagementResource(r.ManagementRequest)
+		return handleManagement(r.ManagementRequest, r.CallbackID)
+	case "scheduler.pick":
+		return handleSchedulerPick(raw)
 	case "model.static":
 		return staticModels(), nil
 	case "model.for_auth":

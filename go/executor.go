@@ -40,6 +40,7 @@ func acquire(id string) func() {
 }
 
 type requestPlan struct {
+	AuthID             string
 	HTTP               pluginapi.HTTPRequest
 	Model              string
 	Credential         credential
@@ -152,6 +153,7 @@ func prepareRequest(req pluginapi.ExecutorRequest, sender httpSender) (requestPl
 	}
 
 	plan = requestPlan{
+		AuthID:     strings.TrimSpace(req.AuthID),
 		Model:      m.Key,
 		Credential: c,
 		Spec:       spec,
@@ -177,7 +179,7 @@ func (plan requestPlan) rememberRescue(mode rescueMode) {
 
 func (plan requestPlan) response(status int, headers http.Header) upstreamResponse {
 	return upstreamResponse{
-		credential: plan.Credential, model: plan.Model,
+		authID: plan.AuthID, credential: plan.Credential, model: plan.Model,
 		status: status, headers: headers,
 	}
 }
@@ -222,6 +224,7 @@ func execute(req pluginapi.ExecutorRequest, sender httpSender) (executorResponse
 			return executorResponse{}, err
 		}
 		plan.rememberRescue(rescueStage)
+		recordModelSuccess(plan.AuthID, plan.Model, plan.Credential.Site, cooldownNow())
 		return executorResponse{
 			ExecutorResponse: pluginapi.ExecutorResponse{
 				Payload: payload,
@@ -337,9 +340,18 @@ type streamPump struct {
 	buffer         sseBuffer
 	reply          upstreamResponse
 	done           bool
-	seenEvent      bool
-	jsonBody       []byte
-	channelCheck   bool
+	seenEvent       bool
+	jsonBody        []byte
+	channelCheck    bool
+	successRecorded bool
+}
+
+func (p *streamPump) markSuccess() {
+	if p.successRecorded {
+		return
+	}
+	p.successRecorded = true
+	recordModelSuccess(p.reply.authID, p.reply.model, p.reply.credential.Site, cooldownNow())
 }
 
 // firstFrameWindow is how long a streaming request waits for WorkBuddy's first
@@ -403,6 +415,7 @@ func (p *streamPump) first() ([]sseFrame, error) {
 				return nil, p.reply.classify(*frame.refusal)
 			}
 		}
+		p.markSuccess()
 		return frames, nil
 	}
 	return nil, nil
@@ -415,6 +428,7 @@ func (p *streamPump) deliver(frames []sseFrame) bool {
 			closeHostStreamWith(p.target, err.Error(), err)
 			return false
 		}
+		p.markSuccess()
 		measurements := creditMeasurements(frame.credits)
 		if frame.measurementOnly {
 			if len(measurements) > 0 && emitStreamFrame(p.target, nil, measurements) != nil {
